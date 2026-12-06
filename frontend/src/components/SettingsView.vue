@@ -35,8 +35,21 @@ const authRequireLoginEnv = ref(true);
 
 const callbackUrl = computed(() => `${window.location.origin}/auth/callback`);
 
+const SCRAPE_INTERVAL_PRESETS: { label: string; seconds: number }[] = [
+  { label: "仅窗口巡检（默认）", seconds: 0 },
+  { label: "4 小时", seconds: 14400 },
+  { label: "6 小时", seconds: 21600 },
+  { label: "12 小时", seconds: 43200 },
+  { label: "24 小时", seconds: 86400 },
+];
+
 const form = reactive({
-  scrape_interval_seconds: 300,
+  scrape_interval_seconds: 0,
+  scrape_window_enabled: true,
+  scrape_window_utc_time: "16:00",
+  scrape_window_before_minutes: 5,
+  scrape_window_after_minutes: 45,
+  scrape_window_interval_seconds: 300,
   catalog_sync_interval_seconds: 86400,
   default_language: "bilingual" as LanguageMode,
   default_store_filters: [] as string[],
@@ -53,6 +66,70 @@ const form = reactive({
   sso_scopes: "openid profile email",
   sso_auto_register: true,
   sso_default_role: "user" as UserRole,
+});
+
+function parseClockMinutes(hhmm: string): number {
+  const m = /^(\d{1,2}):(\d{2})$/.exec((hhmm || "").trim());
+  if (!m) {
+    return 16 * 60;
+  }
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (!Number.isFinite(hh) || !Number.isFinite(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+    return 16 * 60;
+  }
+  return hh * 60 + mm;
+}
+
+function formatClockMinutes(totalMinutes: number): string {
+  const wrapped = ((Math.round(totalMinutes) % 1440) + 1440) % 1440;
+  const hh = Math.floor(wrapped / 60);
+  const mm = wrapped % 60;
+  return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+}
+
+function formatDurationHuman(seconds: number): string {
+  const s = Math.max(0, Math.round(Number(seconds) || 0));
+  if (s >= 3600 && s % 3600 === 0) {
+    return `${s / 3600} 小时`;
+  }
+  if (s >= 60 && s % 60 === 0) {
+    return `${s / 60} 分钟`;
+  }
+  if (s >= 60) {
+    return `${Math.floor(s / 60)} 分 ${s % 60} 秒`;
+  }
+  return `${s} 秒`;
+}
+
+const localOffsetMinutes = -new Date().getTimezoneOffset();
+
+const windowLocalAnchorText = computed(() => {
+  const anchorMin = parseClockMinutes(form.scrape_window_utc_time);
+  return formatClockMinutes(anchorMin + localOffsetMinutes);
+});
+
+const scheduleStrategySummary = computed(() => {
+  const baseSec = Number(form.scrape_interval_seconds) || 0;
+  if (baseSec <= 0 && !form.scrape_window_enabled) {
+    return "已暂停全部自动定时巡检（平时与刷新窗口均关闭），仅支持顶部「立即同步」手动触发。";
+  }
+  const baseText =
+    baseSec <= 0 ? "平时不巡检" : `平时每 ${formatDurationHuman(baseSec)} 巡检 1 次`;
+  if (!form.scrape_window_enabled) {
+    return `${baseText}；已关闭每日官方刷新窗口高频巡检。`;
+  }
+  const anchorMin = parseClockMinutes(form.scrape_window_utc_time);
+  const before = Math.max(0, Math.min(180, Number(form.scrape_window_before_minutes) || 0));
+  const after = Math.max(5, Math.min(360, Number(form.scrape_window_after_minutes) || 5));
+  const winInterval = Math.max(30, Math.min(3600, Number(form.scrape_window_interval_seconds) || 300));
+  const startUtc = formatClockMinutes(anchorMin - before);
+  const endUtc = formatClockMinutes(anchorMin + after);
+  const startLocal = formatClockMinutes(anchorMin - before + localOffsetMinutes);
+  const endLocal = formatClockMinutes(anchorMin + after + localOffsetMinutes);
+  const approxRuns = Math.floor(((before + after) * 60) / winInterval) + 1;
+  const windowVerb = baseSec <= 0 ? "仅在每日" : "每日";
+  return `${baseText}；${windowVerb} ${startUtc}–${endUtc} UTC（本地 ${startLocal}–${endLocal}）按 ${formatDurationHuman(winInterval)} 间隔巡检（窗口期预计刷新约 ${approxRuns} 次）。`;
 });
 
 const SUBTABS = computed<{ id: SettingsSubTab; label: string }[]>(() => {
@@ -90,6 +167,11 @@ async function loadSettings(): Promise<void> {
   try {
     const cfg = await apiClient.getSettings();
     form.scrape_interval_seconds = cfg.scrape_interval_seconds;
+    form.scrape_window_enabled = cfg.scrape_window_enabled;
+    form.scrape_window_utc_time = cfg.scrape_window_utc_time || "16:00";
+    form.scrape_window_before_minutes = cfg.scrape_window_before_minutes;
+    form.scrape_window_after_minutes = cfg.scrape_window_after_minutes;
+    form.scrape_window_interval_seconds = cfg.scrape_window_interval_seconds;
     form.catalog_sync_interval_seconds = cfg.catalog_sync_interval_seconds;
     form.default_language = cfg.default_language;
     form.default_store_filters = [...(cfg.default_store_filters || [])];
@@ -123,6 +205,11 @@ async function saveSettings(): Promise<void> {
   try {
     const updated = await apiClient.updateSettings({
       scrape_interval_seconds: form.scrape_interval_seconds,
+      scrape_window_enabled: form.scrape_window_enabled,
+      scrape_window_utc_time: form.scrape_window_utc_time,
+      scrape_window_before_minutes: form.scrape_window_before_minutes,
+      scrape_window_after_minutes: form.scrape_window_after_minutes,
+      scrape_window_interval_seconds: form.scrape_window_interval_seconds,
       catalog_sync_interval_seconds: form.catalog_sync_interval_seconds,
       default_language: form.default_language,
       default_store_filters: [...form.default_store_filters],
@@ -229,33 +316,145 @@ onMounted(() => {
       </div>
 
       <template v-else>
+        <div class="sub-box stack-md">
+          <div>
+            <strong style="font-size: 14px">商店与 CCU 定时同步策略</strong>
+            <p class="panel-sub">
+              RSI 官网（包括 IAE、ILW 等活动及每日 WBCCU 换档）通常每日 16:00 UTC（北京时间次日 00:00）统一刷新；默认平时不巡检，仅在官方刷新时段附近自动巡检数次即可。
+            </p>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="stack-sm">
+              <label class="field-label">
+                平时基础巡检间隔（秒，0 表示平时不巡检，或 30–86400）
+                <input
+                  v-model.number="form.scrape_interval_seconds"
+                  name="scrape_interval_seconds"
+                  type="number"
+                  min="0"
+                  max="86400"
+                  required
+                  class="input"
+                />
+              </label>
+              <div class="preset-row" role="group" aria-label="基础巡检间隔快捷预设">
+                <button
+                  v-for="preset in SCRAPE_INTERVAL_PRESETS"
+                  :key="preset.seconds"
+                  type="button"
+                  class="chip"
+                  :aria-pressed="form.scrape_interval_seconds === preset.seconds"
+                  @click="form.scrape_interval_seconds = preset.seconds"
+                >
+                  {{ preset.label }}
+                </button>
+              </div>
+            </div>
+
+            <label class="field-label">
+              舰船目录与外部富化/词典同步间隔（秒）
+              <input
+                v-model.number="form.catalog_sync_interval_seconds"
+                name="catalog_sync_interval_seconds"
+                type="number"
+                min="300"
+                max="604800"
+                required
+                class="input"
+              />
+            </label>
+          </div>
+
+          <label class="inline-check-strong">
+            <input
+              v-model="form.scrape_window_enabled"
+              name="scrape_window_enabled"
+              type="checkbox"
+            />
+            启用 RSI 官方每日刷新窗口高频巡检（推荐）
+          </label>
+
+          <Transition name="holo-expand">
+            <div v-if="form.scrape_window_enabled" class="stack-md">
+              <div class="form-grid-2">
+                <label class="field-label">
+                  每日刷新基准时间（UTC，官方默认 16:00 · 当前 ≈ 本地 {{ windowLocalAnchorText }}）
+                  <input
+                    v-model="form.scrape_window_utc_time"
+                    name="scrape_window_utc_time"
+                    type="time"
+                    required
+                    class="input"
+                  />
+                </label>
+                <div class="preset-row" style="align-self: end">
+                  <button
+                    type="button"
+                    class="chip"
+                    :aria-pressed="
+                      form.scrape_window_utc_time === '16:00' &&
+                      form.scrape_window_before_minutes === 5 &&
+                      form.scrape_window_after_minutes === 45 &&
+                      form.scrape_window_interval_seconds === 300
+                    "
+                    @click="
+                      form.scrape_window_utc_time = '16:00';
+                      form.scrape_window_before_minutes = 5;
+                      form.scrape_window_after_minutes = 45;
+                      form.scrape_window_interval_seconds = 300;
+                    "
+                  >
+                    恢复官方推荐（16:00 UTC 前 5 后 45 分 / 每 5 分钟）
+                  </button>
+                </div>
+              </div>
+
+              <div class="form-grid-3">
+                <label class="field-label">
+                  提前开始（分钟，0–180）
+                  <input
+                    v-model.number="form.scrape_window_before_minutes"
+                    name="scrape_window_before_minutes"
+                    type="number"
+                    min="0"
+                    max="180"
+                    required
+                    class="input"
+                  />
+                </label>
+                <label class="field-label">
+                  延后持续（分钟，5–360）
+                  <input
+                    v-model.number="form.scrape_window_after_minutes"
+                    name="scrape_window_after_minutes"
+                    type="number"
+                    min="5"
+                    max="360"
+                    required
+                    class="input"
+                  />
+                </label>
+                <label class="field-label">
+                  窗口内巡检间隔（秒，30–3600）
+                  <input
+                    v-model.number="form.scrape_window_interval_seconds"
+                    name="scrape_window_interval_seconds"
+                    type="number"
+                    min="30"
+                    max="3600"
+                    required
+                    class="input"
+                  />
+                </label>
+              </div>
+            </div>
+          </Transition>
+
+          <p class="schedule-summary">{{ scheduleStrategySummary }}</p>
+        </div>
+
         <div class="form-grid-2">
-          <label class="field-label">
-            商店与 CCU 抓取间隔（秒，最小 30）
-            <input
-              v-model.number="form.scrape_interval_seconds"
-              name="scrape_interval_seconds"
-              type="number"
-              min="30"
-              max="86400"
-              required
-              class="input"
-            />
-          </label>
-
-          <label class="field-label">
-            舰船目录与外部富化/词典同步间隔（秒）
-            <input
-              v-model.number="form.catalog_sync_interval_seconds"
-              name="catalog_sync_interval_seconds"
-              type="number"
-              min="300"
-              max="604800"
-              required
-              class="input"
-            />
-          </label>
-
           <label class="field-label">
             默认船名显示模式
             <select v-model="form.default_language" name="default_language" class="select">
@@ -284,7 +483,7 @@ onMounted(() => {
             <div>
               <strong style="font-size: 14px">首页（在售舰船）全站默认筛选条件与排序</strong>
               <p class="panel-sub">
-                当用户尚未自定义个人默认条件或匿名访问时生效。例如勾选「仅 WBCCU」后，打开首页即自动仅展示 WBCCU。
+                当用户尚未自定义个人默认条件或匿名访问时生效。例如勾选「WBCCU」后，打开首页即自动仅展示 WBCCU。
               </p>
             </div>
             <button

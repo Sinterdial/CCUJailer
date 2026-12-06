@@ -666,6 +666,7 @@ class WebhookService:
                         "value": 155.0,
                         "upgrade_cost": 5.0,
                         "always_available": True,
+                        "in_store": True,
                     },
                     {
                         "name_en": "Cutlass Red",
@@ -673,6 +674,7 @@ class WebhookService:
                         "value": 135.0,
                         "upgrade_cost": 25.0,
                         "always_available": True,
+                        "in_store": True,
                     },
                 ],
             },

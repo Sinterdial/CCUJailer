@@ -6,6 +6,7 @@ RESTful API v1 路由分发模块。
 用户管理、全量商店富化数据、升级路线规划以及可编程 Webhook 配置管理。
 """
 
+import asyncio
 import json
 from dataclasses import asdict
 from typing import Annotated, NoReturn
@@ -96,16 +97,21 @@ from cj.services.webhook_service import WebhookService
 router = APIRouter(prefix="/api/v1")
 
 
-def _raise_auth_http_error(exc: AuthError) -> NoReturn:
+def _raise_auth_http_error(
+    exc: AuthError,
+    *,
+    credential_error_status: int = status.HTTP_401_UNAUTHORIZED,
+) -> NoReturn:
     """
     将领域层 AuthError 映射为对应的标准 HTTPException 状态码。
 
     @param exc: AuthError 领域异常实例
+    @param credential_error_status: invalid_credentials / invalid_otp 的目标 HTTP 状态码
     @raise HTTPException: 转换后的标准 HTTP 异常
     """
     code_map = {
-        "invalid_credentials": status.HTTP_401_UNAUTHORIZED,
-        "invalid_otp": status.HTTP_401_UNAUTHORIZED,
+        "invalid_credentials": credential_error_status,
+        "invalid_otp": credential_error_status,
         "invalid_token": status.HTTP_401_UNAUTHORIZED,
         "user_disabled": status.HTTP_403_FORBIDDEN,
         "forbidden": status.HTTP_403_FORBIDDEN,
@@ -206,6 +212,11 @@ def _to_settings_response(
     """
     return DynamicSettingsResponse(
         scrape_interval_seconds=snapshot.scrape_interval_seconds,
+        scrape_window_enabled=snapshot.scrape_window_enabled,
+        scrape_window_utc_time=snapshot.scrape_window_utc_time,
+        scrape_window_before_minutes=snapshot.scrape_window_before_minutes,
+        scrape_window_after_minutes=snapshot.scrape_window_after_minutes,
+        scrape_window_interval_seconds=snapshot.scrape_window_interval_seconds,
         catalog_sync_interval_seconds=snapshot.catalog_sync_interval_seconds,
         i18n_source_url=snapshot.i18n_source_url,
         default_language=snapshot.default_language,
@@ -516,7 +527,7 @@ async def change_own_password(
             new_password=payload.new_password,
         )
     except AuthError as exc:
-        _raise_auth_http_error(exc)
+        _raise_auth_http_error(exc, credential_error_status=status.HTTP_400_BAD_REQUEST)
 
     _set_session_cookie(request, response, new_token, settings)
     return LoginResponse(
@@ -586,7 +597,7 @@ async def enable_own_totp(
     try:
         summary, backup_codes = await auth_service.enable_totp(current_user.id, payload.otp_code)
     except AuthError as exc:
-        _raise_auth_http_error(exc)
+        _raise_auth_http_error(exc, credential_error_status=status.HTTP_400_BAD_REQUEST)
     return TotpEnableResponse(user=AuthUserSchema(**summary), backup_codes=backup_codes)
 
 
@@ -620,7 +631,7 @@ async def regenerate_own_totp_backup_codes(
             current_password=payload.current_password,
         )
     except AuthError as exc:
-        _raise_auth_http_error(exc)
+        _raise_auth_http_error(exc, credential_error_status=status.HTTP_400_BAD_REQUEST)
     return TotpBackupCodesResponse(backup_codes=codes, remaining=len(codes))
 
 
@@ -650,7 +661,7 @@ async def disable_own_totp(
             current_password=payload.current_password,
         )
     except AuthError as exc:
-        _raise_auth_http_error(exc)
+        _raise_auth_http_error(exc, credential_error_status=status.HTTP_400_BAD_REQUEST)
     return AuthUserSchema(**summary)
 
 
@@ -1024,14 +1035,14 @@ async def trigger_ccu_refresh(
     ccu_service: Annotated[CcuService, Depends(get_ccu_service)],
     scheduler: Annotated[BackgroundScheduler, Depends(get_scheduler)],
     sync_catalog: Annotated[
-        bool, Query(description="是否在 CCU Diff 前同步刷新一次舰船目录与单船商店")
+        bool, Query(description="是否在 CCU Diff 前同步刷新一次舰船目录与整船商店")
     ] = False,
     enrich: Annotated[
         bool, Query(description="是否同时拉取 Wiki/UEX/货舱网格富化数据（耗时较长）")
     ] = False,
 ) -> CcuRefreshResponse:
     """
-    管理员手动立即执行一次 RSI 单船商店、升级商店抓取与状态 Diff 检查。
+    管理员手动立即执行一次 RSI 整船商店、升级商店抓取与状态 Diff 检查。
 
     @param ccu_service: CCU 监控服务
     @param scheduler: 后台调度器（共享抓取互斥锁防止并发冲突）
@@ -1049,6 +1060,18 @@ async def trigger_ccu_refresh(
         else:
             await ccu_service.sync_standalone_store()
         outcome = await ccu_service.sync_and_diff_ccus()
+
+        # 若检测到 IAE/ILW 等大促结束导致的整体回落，自动等待短暂间隔后再独立抓取复核一次，
+        # 在防误删的同时确保单次点击即可正常收敛至实时在售快照
+        if (
+            ccu_service.has_pending_store_contraction
+            or ccu_service.has_pending_ccu_contraction
+        ):
+            await asyncio.sleep(2.0)
+            if ccu_service.has_pending_store_contraction:
+                await ccu_service.sync_standalone_store()
+            if ccu_service.has_pending_ccu_contraction:
+                outcome = await ccu_service.sync_and_diff_ccus()
     return CcuRefreshResponse(**outcome)
 
 
@@ -1118,7 +1141,7 @@ async def list_changelog(
     q: Annotated[str | None, Query(description="按中英文船名搜索")] = None,
 ) -> ChangelogListResponse:
     """
-    分页查询 CCU 与单船商店历史上下架及调价日志。
+    分页查询 CCU 与整船商店历史上下架及调价日志。
 
     @param ccu_service: CCU 监控服务
     @param limit: 每页条数
@@ -1347,6 +1370,7 @@ async def get_dynamic_settings(
 async def update_dynamic_settings(
     payload: DynamicSettingsUpdateRequest,
     setting_service: Annotated[SettingService, Depends(get_setting_service)],
+    scheduler: Annotated[BackgroundScheduler, Depends(get_scheduler)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> DynamicSettingsResponse:
     """
@@ -1354,12 +1378,40 @@ async def update_dynamic_settings(
 
     @param payload: 动态配置变更请求体
     @param setting_service: 动态配置服务
+    @param scheduler: 后台定时调度器（周期参数变更后立即唤醒重算）
     @param settings: 静态配置实例
     @return: 更新后的 DynamicSettingsResponse 模型
     """
     updates: dict[SystemConfigKey, str] = {}
+    schedule_keys = {
+        SystemConfigKey.SCRAPE_INTERVAL_SECONDS,
+        SystemConfigKey.SCRAPE_WINDOW_ENABLED,
+        SystemConfigKey.SCRAPE_WINDOW_UTC_TIME,
+        SystemConfigKey.SCRAPE_WINDOW_BEFORE_MINUTES,
+        SystemConfigKey.SCRAPE_WINDOW_AFTER_MINUTES,
+        SystemConfigKey.SCRAPE_WINDOW_INTERVAL_SECONDS,
+        SystemConfigKey.CATALOG_SYNC_INTERVAL_SECONDS,
+    }
     if payload.scrape_interval_seconds is not None:
         updates[SystemConfigKey.SCRAPE_INTERVAL_SECONDS] = str(payload.scrape_interval_seconds)
+    if payload.scrape_window_enabled is not None:
+        updates[SystemConfigKey.SCRAPE_WINDOW_ENABLED] = (
+            "true" if payload.scrape_window_enabled else "false"
+        )
+    if payload.scrape_window_utc_time is not None:
+        updates[SystemConfigKey.SCRAPE_WINDOW_UTC_TIME] = payload.scrape_window_utc_time
+    if payload.scrape_window_before_minutes is not None:
+        updates[SystemConfigKey.SCRAPE_WINDOW_BEFORE_MINUTES] = str(
+            payload.scrape_window_before_minutes
+        )
+    if payload.scrape_window_after_minutes is not None:
+        updates[SystemConfigKey.SCRAPE_WINDOW_AFTER_MINUTES] = str(
+            payload.scrape_window_after_minutes
+        )
+    if payload.scrape_window_interval_seconds is not None:
+        updates[SystemConfigKey.SCRAPE_WINDOW_INTERVAL_SECONDS] = str(
+            payload.scrape_window_interval_seconds
+        )
     if payload.catalog_sync_interval_seconds is not None:
         updates[SystemConfigKey.CATALOG_SYNC_INTERVAL_SECONDS] = str(
             payload.catalog_sync_interval_seconds
@@ -1429,6 +1481,8 @@ async def update_dynamic_settings(
         if updates
         else await setting_service.get_settings()
     )
+    if any(key in schedule_keys for key in updates):
+        scheduler.notify_schedule_changed()
     return _to_settings_response(snapshot, settings)
 
 

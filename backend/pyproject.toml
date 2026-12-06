@@ -1,6 +1,6 @@
 [project]
 name = "ccujailer"
-version = "0.2.0"
+version = "0.3.0"
 description = "Star Citizen CCU monitor with bilingual i18n, dual DB migration, and programmable webhook notifications."
 requires-python = ">=3.14"
 dependencies = [

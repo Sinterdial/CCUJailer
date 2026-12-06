@@ -334,12 +334,12 @@ async def test_api_default_store_filters_and_passkey_settings(tmp_path: Path) ->
             assert cfg["passkey_rp_name"] == "MyFleet"
             assert cfg["passkey_rp_id"] == "fleet.example.com"
 
-            # 3. /auth/status 同步体现全局默认与版本号 0.2.0
+            # 3. /auth/status 同步体现全局默认与版本号 0.3.0
             auth_st = (await client.get("/api/v1/auth/status")).json()
             assert auth_st["default_store_filters"] == ["deals"]
             assert auth_st["default_store_sort"] == "released"
             assert auth_st["passkey_enabled"] is False
-            assert auth_st["app_version"] == "0.2.0"
+            assert auth_st["app_version"] == "0.3.0"
 
 
 async def test_api_changelog_wbccu_and_ship_delisted_filters(tmp_path: Path) -> None:
@@ -420,3 +420,79 @@ async def test_api_changelog_wbccu_and_ship_delisted_filters(tmp_path: Path) -> 
             ).json()
             assert gone_res["total"] == 1
             assert gone_res["items"][0]["ship_name_en"] == "Polaris"
+
+
+async def test_api_scrape_window_schedule_defaults_and_validation(tmp_path: Path) -> None:
+    """
+    验证商店与 CCU 抓取长默认周期、RSI 官方每日刷新窗口默认值及格式校验逻辑。
+    """
+    data_dir = tmp_path / "data_schedule_cfg"
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite+aiosqlite:///{(data_dir / 'schedule_cfg.db').as_posix()}",
+        data_dir=data_dir,
+        auto_migrate=True,
+        enable_scheduler=False,
+        admin_token="",
+        frontend_dist_dir=tmp_path / "no_dist",
+    )
+    app = create_app(settings)
+
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            await client.post(
+                "/api/v1/auth/setup",
+                json={"username": "admin", "password": "StrongPassword123"},
+            )
+
+            default_cfg = (await client.get("/api/v1/settings")).json()
+            assert default_cfg["scrape_interval_seconds"] == 0
+            assert default_cfg["scrape_window_enabled"] is True
+            assert default_cfg["scrape_window_utc_time"] == "16:00"
+            assert default_cfg["scrape_window_before_minutes"] == 5
+            assert default_cfg["scrape_window_after_minutes"] == 45
+            assert default_cfg["scrape_window_interval_seconds"] == 300
+
+            bad_time = await client.put(
+                "/api/v1/settings",
+                json={"scrape_window_utc_time": "25:99"},
+            )
+            assert bad_time.status_code == 422
+
+            bad_interval = await client.put(
+                "/api/v1/settings",
+                json={"scrape_interval_seconds": 15},
+            )
+            assert bad_interval.status_code == 422
+
+            updated = await client.put(
+                "/api/v1/settings",
+                json={
+                    "scrape_interval_seconds": 21600,
+                    "scrape_window_enabled": True,
+                    "scrape_window_utc_time": "9:05",
+                    "scrape_window_before_minutes": 10,
+                    "scrape_window_after_minutes": 60,
+                    "scrape_window_interval_seconds": 180,
+                },
+            )
+            assert updated.status_code == 200
+            body = updated.json()
+            assert body["scrape_interval_seconds"] == 21600
+            assert body["scrape_window_utc_time"] == "09:05"
+            assert body["scrape_window_before_minutes"] == 10
+            assert body["scrape_window_after_minutes"] == 60
+            assert body["scrape_window_interval_seconds"] == 180
+
+            reloaded = (await client.get("/api/v1/settings")).json()
+            assert reloaded["scrape_interval_seconds"] == 21600
+            assert reloaded["scrape_window_utc_time"] == "09:05"
+
+            # 可再次切回仅窗口巡检模式（0）
+            back_zero = await client.put(
+                "/api/v1/settings",
+                json={"scrape_interval_seconds": 0},
+            )
+            assert back_zero.status_code == 200
+            assert back_zero.json()["scrape_interval_seconds"] == 0

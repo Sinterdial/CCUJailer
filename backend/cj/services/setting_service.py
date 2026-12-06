@@ -22,6 +22,7 @@ from cj.core.config import (
     UserRole,
 )
 from cj.core.logging import get_logger
+from cj.core.scheduler import ScrapeScheduleConfig, parse_utc_hhmm
 from cj.db.models import utc_now
 from cj.repositories.changelog_repo import ChangelogRepository
 from cj.repositories.setting_repo import SettingRepository
@@ -35,7 +36,12 @@ class DynamicSettingsSnapshot:
     """
     已解析的强类型动态系统配置快照。
 
-    @ivar scrape_interval_seconds: CCU 与商店抓取周期（秒）
+    @ivar scrape_interval_seconds: 平时商店与 CCU 基础抓取周期（秒）
+    @ivar scrape_window_enabled: 是否启用官方每日刷新时间窗口高频巡检
+    @ivar scrape_window_utc_time: 官方每日刷新基准 UTC 时间（HH:MM）
+    @ivar scrape_window_before_minutes: 刷新窗口在基准时间前提前开始的分钟数
+    @ivar scrape_window_after_minutes: 刷新窗口在基准时间后延后持续的分钟数
+    @ivar scrape_window_interval_seconds: 刷新窗口期间的高频抓取间隔（秒）
     @ivar catalog_sync_interval_seconds: Ship Matrix 与汉化词典同步周期（秒）
     @ivar i18n_source_url: 远程社区汉化词典源地址
     @ivar default_language: 前端默认船名显示模式（bilingual/zh/en）
@@ -61,6 +67,11 @@ class DynamicSettingsSnapshot:
     """
 
     scrape_interval_seconds: int
+    scrape_window_enabled: bool
+    scrape_window_utc_time: str
+    scrape_window_before_minutes: int
+    scrape_window_after_minutes: int
+    scrape_window_interval_seconds: int
     catalog_sync_interval_seconds: int
     i18n_source_url: str
     default_language: LanguageMode
@@ -102,6 +113,23 @@ def _parse_int(raw: str | None, fallback: int, minimum: int, maximum: int) -> in
     return max(minimum, min(maximum, val))
 
 
+def _parse_scrape_interval(raw: str | None, fallback: int = 0) -> int:
+    """
+    解析平时基础巡检间隔（允许 0 表示平时不巡检，或 30-86400 秒）。
+
+    @param raw: 原始字符串值
+    @param fallback: 解析失败时的默认值，默认 0
+    @return: 0 或 [30, 86400] 区间内的整数秒数
+    """
+    try:
+        val = int((raw or "").strip())
+    except ValueError:
+        return fallback
+    if val <= 0:
+        return 0
+    return max(30, min(86400, val))
+
+
 def _parse_bool(raw: str | None, fallback: bool = False) -> bool:
     """
     将配置字符串解析为布尔值。
@@ -113,6 +141,18 @@ def _parse_bool(raw: str | None, fallback: bool = False) -> bool:
     if raw is None:
         return fallback
     return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _parse_utc_time_str(raw: str | None, fallback: str = "16:00") -> str:
+    """
+    解析并规范化 UTC HH:MM 时间字符串。
+
+    @param raw: 原始字符串
+    @param fallback: 非法时的默认值
+    @return: 补零后的标准 HH:MM 字符串（如 16:00）
+    """
+    hour, minute = parse_utc_hhmm(raw, fallback=fallback)
+    return f"{hour:02d}:{minute:02d}"
 
 
 def _parse_language(raw: str | None) -> LanguageMode:
@@ -283,8 +323,23 @@ class SettingService:
         merged.update(stored)
 
         return DynamicSettingsSnapshot(
-            scrape_interval_seconds=_parse_int(
-                merged.get(SystemConfigKey.SCRAPE_INTERVAL_SECONDS), 300, 30, 86400
+            scrape_interval_seconds=_parse_scrape_interval(
+                merged.get(SystemConfigKey.SCRAPE_INTERVAL_SECONDS), fallback=0
+            ),
+            scrape_window_enabled=_parse_bool(
+                merged.get(SystemConfigKey.SCRAPE_WINDOW_ENABLED), True
+            ),
+            scrape_window_utc_time=_parse_utc_time_str(
+                merged.get(SystemConfigKey.SCRAPE_WINDOW_UTC_TIME), "16:00"
+            ),
+            scrape_window_before_minutes=_parse_int(
+                merged.get(SystemConfigKey.SCRAPE_WINDOW_BEFORE_MINUTES), 5, 0, 180
+            ),
+            scrape_window_after_minutes=_parse_int(
+                merged.get(SystemConfigKey.SCRAPE_WINDOW_AFTER_MINUTES), 45, 5, 360
+            ),
+            scrape_window_interval_seconds=_parse_int(
+                merged.get(SystemConfigKey.SCRAPE_WINDOW_INTERVAL_SECONDS), 300, 30, 3600
             ),
             catalog_sync_interval_seconds=_parse_int(
                 merged.get(SystemConfigKey.CATALOG_SYNC_INTERVAL_SECONDS), 86400, 300, 604800
@@ -352,12 +407,28 @@ class SettingService:
 
     async def get_scrape_interval(self) -> int:
         """
-        快捷获取当前生效的 CCU 抓取间隔秒数（供调度器回调读取）。
+        快捷获取当前生效的平时 CCU 基础抓取间隔秒数。
 
-        @return: 抓取间隔秒数
+        @return: 基础抓取间隔秒数
         """
         snapshot = await self.get_settings()
         return snapshot.scrape_interval_seconds
+
+    async def get_scrape_schedule(self) -> ScrapeScheduleConfig:
+        """
+        快捷构建当前生效的抓取调度策略对象（供后台调度器读取）。
+
+        @return: ScrapeScheduleConfig 实例
+        """
+        snapshot = await self.get_settings()
+        return ScrapeScheduleConfig(
+            base_interval_seconds=snapshot.scrape_interval_seconds,
+            window_enabled=snapshot.scrape_window_enabled,
+            window_utc_time=snapshot.scrape_window_utc_time,
+            window_before_minutes=snapshot.scrape_window_before_minutes,
+            window_after_minutes=snapshot.scrape_window_after_minutes,
+            window_interval_seconds=snapshot.scrape_window_interval_seconds,
+        )
 
     async def get_catalog_sync_interval(self) -> int:
         """

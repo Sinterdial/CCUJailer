@@ -59,10 +59,38 @@ def test_find_nearest_from_ships_ranks_and_includes_always_available() -> None:
         "value": 155.0,
         "upgrade_cost": 5.0,
         "always_available": True,
+        "in_store": False,
     }
     assert result[1]["name_en"] == "Razor EX"
     assert result[2]["name_en"] == "Cutlass Red"
     assert result[2]["upgrade_cost"] == 25.0
+
+
+def test_find_nearest_from_ships_prefers_live_in_store_limited_ships() -> None:
+    """
+    验证同价位限时底船中当前正在商店在售（in_store=True）的舰船排在未在售之前且携带标记。
+    """
+    candidates = [
+        ShipCandidate("Galaxy", "银河", 38000, always_available=False, in_store=True),
+        ShipCandidate("Valkyrie", "女武神", 38000, always_available=False, in_store=False),
+        ShipCandidate(
+            "Constellation Andromeda",
+            "仙女座",
+            24000,
+            always_available=True,
+            in_store=True,
+        ),
+    ]
+
+    result = find_nearest_from_ships(40000, candidates, limit=5)
+
+    assert [item["name_en"] for item in result] == [
+        "Galaxy",
+        "Valkyrie",
+        "Constellation Andromeda",
+    ]
+    assert result[0]["in_store"] is True
+    assert result[1]["in_store"] is False
 
 
 def test_find_nearest_from_ships_guarantees_always_available_slot() -> None:
@@ -564,3 +592,136 @@ async def test_standalone_store_emits_warbond_ship_and_special_sale_events(
 
     store_logs, _ = await ccu_service.list_changelog(event_type="store.new")
     assert len(store_logs) == 3
+
+
+async def test_post_event_contraction_confirmed_after_two_consistent_reads(
+    isolated_settings,
+    migrated_session_factory,
+    ship_repo,
+    ccu_repo,
+    changelog_repo,
+    mock_net,
+    event_bus: EventBus,
+    setting_service,
+) -> None:
+    """
+    验证大型活动（如 IAE/ILW）结束后，商品数量合理跌破 50% 可通过两次连续一致抓取自动收敛，
+    同时单次极小残缺响应仍会被防误删保护拦截，且在售限时船不会被误标为常驻直购。
+    """
+    i18n_service = I18nService(
+        settings=isolated_settings,
+        net=mock_net,
+        event_bus=event_bus,
+        session_factory=migrated_session_factory,
+        ship_repo=ship_repo,
+        setting_service=setting_service,
+    )
+    ccu_service = CcuService(
+        session_factory=migrated_session_factory,
+        ship_repo=ship_repo,
+        ccu_repo=ccu_repo,
+        changelog_repo=changelog_repo,
+        scraper=RsiScraperClient(net=mock_net),
+        i18n_service=i18n_service,
+        event_bus=event_bus,
+        store_repo=StoreRepository(),
+        settings=isolated_settings,
+    )
+
+    # 1. 构建大促峰值基线：40 艘单船（第 1 艘设为 Wiki 限时销售 time）+ 40 条 CCU（含 12 个 WBCCU）
+    peak_store = [
+        ScrapedStandaloneShip(
+            sku_id=f"st-{i}",
+            matrix_id=f"m-{i}",
+            name=f"Event Ship {i}",
+            key=f"event ship {i}",
+            price_cents=10000 + i * 500,
+            available=True,
+            limited=False,
+            is_warbond=False,
+            store_url=f"/pledge/event-ship-{i}",
+            image_url="",
+            edition_label="Standard",
+        )
+        for i in range(1, 41)
+    ]
+    peak_ccus = [
+        ScrapedUpgradeShip(
+            upgrade_ship_id=100 + i,
+            name=f"Event Ship {i}",
+            key=f"event ship {i}",
+            msrp_cents=10000 + i * 500,
+            image_url="",
+            skus=[
+                ScrapedUpgradeSku(
+                    sku_id=5000 + i,
+                    title="Warbond Edition" if i <= 12 else "Standard Edition",
+                    edition_label="Warbond" if i <= 12 else "Standard",
+                    is_warbond=(i <= 12),
+                    price_cents=9500 + i * 500 if i <= 12 else 10000 + i * 500,
+                    expires_at=None,
+                )
+            ],
+        )
+        for i in range(1, 41)
+    ]
+
+    store_res_base = await ccu_service.sync_standalone_store(peak_store)
+    ccu_res_base = await ccu_service.sync_and_diff_ccus(peak_ccus)
+    assert store_res_base["skipped"] == 0
+    assert ccu_res_base["baseline"] is True
+
+    # 标记 Event Ship 1 在 Wiki 中为限时销售（time），但大促期间它恰好在单船商店开售 Standard 版
+    async with migrated_session_factory() as session:
+        async with session.begin():
+            ship_one = await ship_repo.get_by_key(session, "event ship 1")
+            assert ship_one is not None
+            ship_one.pledge_availability = "time"
+
+    # 2. 单次极小残缺响应（3 条 < 15）必须继续跳过且不得进入待确认回落状态
+    tiny_store = await ccu_service.sync_standalone_store(peak_store[:3])
+    tiny_ccu = await ccu_service.sync_and_diff_ccus(peak_ccus[:3])
+    assert tiny_store["skipped"] == 1
+    assert tiny_ccu["status"] == "skipped"
+    assert ccu_service.has_pending_store_contraction is False
+    assert ccu_service.has_pending_ccu_contraction is False
+
+    # 3. 大促结束常规列表（16 艘单船 + 16 条 CCU 仅保留 4 个 WBCCU，跌破 50% 但 >= 15）
+    # 第 1 轮应保护跳过并进入待确认状态，避免单次截断误删
+    post_store = peak_store[:16]
+    post_ccus = peak_ccus[:4] + peak_ccus[12:24]
+
+    store_pass1 = await ccu_service.sync_standalone_store(post_store)
+    ccu_pass1 = await ccu_service.sync_and_diff_ccus(post_ccus)
+    assert store_pass1["skipped"] == 1
+    assert ccu_pass1["status"] == "skipped"
+    assert ccu_service.has_pending_store_contraction is True
+    assert ccu_service.has_pending_ccu_contraction is True
+
+    # 4. 第 2 轮连续返回数量一致的回落快照后立即确认，并一次性下架全部 24 条已停售单船与 24 条 CCU
+    store_pass2 = await ccu_service.sync_standalone_store(post_store)
+    ccu_pass2 = await ccu_service.sync_and_diff_ccus(post_ccus)
+    assert store_pass2["skipped"] == 0
+    assert ccu_pass2["status"] == "ok"
+    assert ccu_pass2["delisted"] == 24
+    assert ccu_service.has_pending_store_contraction is False
+    assert ccu_service.has_pending_ccu_contraction is False
+
+    active_ccus = await ccu_service.list_active_ccus()
+    active_wb = [item for item in active_ccus if item["is_warbond"]]
+    assert len(active_ccus) == 16
+    assert len(active_wb) == 4
+
+    # 5. 验证完整聚合负载：Event Ship 1 保持 in_store=True 且 always_available=False，离店船已清零
+    payload = await ccu_service.get_full_store_payload()
+    ships_by_key = {row["key"]: row for row in payload["ships"]}
+    assert ships_by_key["event ship 1"]["in_store"] is True
+    assert ships_by_key["event ship 1"]["always_available"] is False
+    assert ships_by_key["event ship 40"]["in_store"] is False
+
+    # 验证 WBCCU 的最近起始船中 Event Ship 1 携带 in_store=True 且 always_available=False
+    first_wb_ship = ships_by_key["event ship 4"]
+    donors = first_wb_ship["upgrades"][0]["nearest_from_ships"]
+    ship_one_donor = next(d for d in donors if d["name_en"] == "Event Ship 1")
+    assert ship_one_donor["in_store"] is True
+    assert ship_one_donor["always_available"] is False

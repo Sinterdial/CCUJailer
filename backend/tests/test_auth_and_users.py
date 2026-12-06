@@ -85,11 +85,26 @@ async def test_bootstrap_admin_totp_and_user_rbac(tmp_path: Path) -> None:
             assert setup_otp.status_code == 200
             otp_secret = setup_otp.json()["secret"]
             assert "<svg" in setup_otp.json()["qr_svg"]
+            assert "viewBox=" in setup_otp.json()["qr_svg"]
+
+            # 绑定阶段输错验证码应返回 400 而非 401（避免前端误退出登录）
+            bad_enable = await client.post(
+                "/api/v1/auth/otp/enable",
+                json={"otp_code": "000000"},
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+            assert bad_enable.status_code == 400
+            assert (
+                await client.get(
+                    "/api/v1/auth/me", headers={"Authorization": f"Bearer {admin_token}"}
+                )
+            ).status_code == 200
 
             valid_code = pyotp.TOTP(otp_secret).now()
+            formatted_code = f"{valid_code[:3]} {valid_code[3:]}"
             enable_res = await client.post(
                 "/api/v1/auth/otp/enable",
-                json={"otp_code": valid_code},
+                json={"otp_code": formatted_code},
                 headers={"Authorization": f"Bearer {admin_token}"},
             )
             assert enable_res.status_code == 200
@@ -191,6 +206,22 @@ async def test_bootstrap_admin_totp_and_user_rbac(tmp_path: Path) -> None:
                         "/api/v1/store", headers={"Authorization": f"Bearer {u_token}"}
                     )
                 ).status_code == 401
+
+            # 自助改密/停用 OTP 输错凭据也应返回 400（不误触发会话过期）
+            assert (
+                await client.post(
+                    "/api/v1/auth/otp/disable",
+                    json={"otp_code": "000000"},
+                    headers={"Authorization": f"Bearer {admin_token2}"},
+                )
+            ).status_code == 400
+            assert (
+                await client.put(
+                    "/api/v1/auth/password",
+                    json={"current_password": "WrongPassword!", "new_password": "NewPassword123!"},
+                    headers={"Authorization": f"Bearer {admin_token2}"},
+                )
+            ).status_code == 400
 
             # 停用自己 OTP 并删除测试普通用户
             assert (

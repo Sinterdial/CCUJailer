@@ -219,6 +219,24 @@ async def test_sctoolbox_global_ini_bundle_and_class_name_matching(
         assert a1 is not None and a1.name_zh == "星灵 A1"
         assert zeus is not None and zeus.name_zh == "宙斯 Mk II ES"
 
-    # 同时验证内置修正词典命中
+    # 同时验证内置修正词典与 StarCitizenToolBox 厂商译名优先级
     assert service.resolve_local("Avenger Titan").name_zh == "复仇者 泰坦"
     assert service.resolve_local("Nova").name_zh == "新星坦克"
+    assert service.resolve_manufacturer_zh("MISC", "MISC") == "武藏工业与星航株式会社"
+    assert service.resolve_manufacturer_zh("Origin Jumpworks", "ORIG") == "起源跃动"
+    assert service.resolve_manufacturer_zh("Tumbril", "TMBL") == "盾博尔地面系统"
+
+    # 远程同步的 global.ini 厂商译名必须优先覆盖内置表（含 manufacturer_NameOrigin 别名）
+    sample_maker_ini = "\n".join(
+        [
+            "manufacturer_NameMISC=武藏工业与星航株式会社",
+            "manufacturer_NameOrigin=起源跃动-远程测试",
+            "vehicle_NameORIG_100i_short=100i",
+        ]
+    )
+    install_mock_transport(
+        mock_net, lambda _req: httpx.Response(200, text=sample_maker_ini)
+    )
+    await service.sync_remote_dictionary()
+    assert service.resolve_manufacturer_zh("Origin Jumpworks", "ORIG") == "起源跃动-远程测试"
+    assert service.resolve_manufacturer_zh("MISC", "MISC") == "武藏工业与星航株式会社"

@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue?style=for-the-badge)
 [![LINUX DO](https://img.shields.io/badge/LINUX_DO-Community-1c1c1e?style=for-the-badge&logo=linux&logoColor=white)](https://linux.do)
 
-单容器自托管的《星际公民》商店与 WBCCU 监控服务——免人工盯盘，实时追踪单船与升级折扣、自动计算补差价并推送至飞书/企微/Discord。
+单容器自托管的《星际公民》商店与 WBCCU 监控服务——免人工盯盘，实时追踪整船与升级折扣、自动计算补差价并推送至飞书/企微/Discord。
 
 > 术语说明：**CCU** 指《星际公民》（Star Citizen）官网商店的舰船升级包（Cross-Chassis Upgrade），**WBCCU** 指限现金支付的 Warbond 折扣升级包。
 >
@@ -70,7 +70,7 @@ docker compose --profile postgres up -d
 ## 核心能力
 
 - **商店目录、版本卡片与详情分析**：
-  - 完整呈现单船各在售版本卡片（`Standard`、`Warbond`、灰蓝低强调 `10 Year`、紫色 `Best in Show` 等及随附保险/涂装/模块）、游戏内货币 `aUEC` 买/租与肝度估算、Wiki 售卖规律标签与金牌标准进度（Gold Standard）。
+  - 完整呈现整船各在售版本卡片（`Standard`、`Warbond`、灰蓝低强调 `10 Year`、紫色 `Best in Show` 等及随附保险/涂装/模块）、游戏内货币 `aUEC` 买/租与肝度估算、Wiki 售卖规律标签与金牌标准进度（Gold Standard）。
   - 在售卡片与详情页同时展示**最近可升级自节点**（绿底区分 **WBCCU** 与灰底 **普通 CCU**）；提供独立 **「我需要补多少？」** 实时补差价弹窗，自动关联个人已囤 CCU 并实时向 RSI 核实差价，另可选启用**升级路线规划器**计算最优连跳方案。
   - 支持分页浏览、跨 Tab 滚动位置记忆与移动端拖拽排序；详情弹窗涵盖终端买/租清单、保险索赔与加急费用、原厂武器/炮塔/导弹 DPS 汇总、Erkul 配装器外链、历史价格与 `sc-cargo.space` 俯视货舱 SVG。
 - **精细化变动追踪与可编程 Webhook**：

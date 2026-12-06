@@ -2719,6 +2719,119 @@ a.ed:hover {
   background: var(--sunk);
 }
 
+.detail-card .pill.neutral {
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.pill.limited-live {
+  gap: 5px;
+  color: var(--wb);
+  background: var(--wb-bg);
+  border: 1px solid var(--wb-border);
+}
+
+.live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--wb);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--wb) 25%, transparent);
+  flex-shrink: 0;
+}
+
+.tag.sold.sold-live {
+  color: var(--wb);
+  background: var(--wb-bg);
+  border: 1px solid var(--wb-border);
+  padding: 1px 6px;
+}
+
+.nearest-pill.limited-live {
+  border-color: var(--wb-border);
+  background: var(--wb-bg);
+}
+
+.nearest-tag.live {
+  color: var(--wb);
+}
+
+.donors-scroll-wrap {
+  max-height: 224px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 0 8px;
+}
+
+.donors-scroll-wrap .hist thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--sunk);
+  border-bottom: 0;
+  box-shadow: inset 0 -1px 0 var(--line);
+  height: 34px;
+  box-sizing: border-box;
+}
+
+.donors-scroll-wrap .hist tbody td {
+  min-height: 38px;
+  padding-top: 7px;
+  padding-bottom: 7px;
+  box-sizing: border-box;
+}
+
+.donors-scroll-wrap .hist th:first-child,
+.donors-scroll-wrap .hist td:first-child {
+  white-space: normal;
+  line-height: 1.3;
+}
+
+.donors-scroll-wrap .hist th:last-child,
+.donors-scroll-wrap .hist td:last-child {
+  width: 1%;
+  white-space: nowrap;
+  padding-right: 0;
+}
+
+.donors-scroll-wrap .hist tbody tr.donor-row-live {
+  background: color-mix(in srgb, var(--wb-bg) 52%, transparent);
+}
+
+.subfilter-block {
+  display: grid;
+  gap: 8px;
+}
+
+.subfilter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.subfilter-title {
+  font-weight: 600;
+}
+
+.subfilter-clear {
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.chips.maker-chips {
+  gap: 6px;
+}
+
+.chips.maker-chips .chip {
+  font-size: 13px;
+  padding: 5px 10px;
+}
+
 @media (max-width: 640px) {
   .bar.bar-wrap {
     flex-wrap: wrap;
@@ -3352,6 +3465,7 @@ a.ed:hover {
 .form-grid-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
   gap: 12px;
 }
 
@@ -3462,6 +3576,41 @@ a.ed:hover {
   padding: 12px 14px;
   display: grid;
   gap: 10px;
+}
+
+.preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.preset-row .chip {
+  font-size: 12px;
+  padding: 4px 10px;
+}
+
+.schedule-summary {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--fg);
+  line-height: 1.5;
+}
+
+.form-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 720px) {
+  .form-grid-3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .qr-layout {
@@ -3688,6 +3837,20 @@ a.ed:hover {
   background: #ffffff;
   border-radius: 10px;
   border: 1px solid var(--line);
+}
+
+.qr-box svg {
+  display: block;
+  width: 200px;
+  max-width: 100%;
+  height: auto;
+}
+
+.qr-secret-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
 }
 
 /* 弹窗卡片与详情抽屉遮罩 */

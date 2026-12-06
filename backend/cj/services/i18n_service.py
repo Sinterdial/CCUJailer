@@ -40,6 +40,7 @@ _ZH_MAKER_PREFIXES = (
     "德雷克行星际",
     "盾博尔地面系统",
     "起源跃动工厂",
+    "起源跃动",
     "武藏工业与星航株式会社",
     "克鲁格星际",
     "十字军工业",
@@ -70,6 +71,30 @@ _ZH_MAKER_PREFIXES = (
     "未来",
     "武藏",
 )
+_MANUFACTURER_ALIAS_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("aegs", "aegis", "aegis dynamics"),
+    ("anvl", "anvil", "anvil aerospace"),
+    ("xnaa", "xian", "aopoa"),
+    ("argo", "argo astronautics"),
+    ("banu",),
+    ("cnou", "consolidated outland"),
+    ("crus", "crusader", "crusader industries"),
+    ("drak", "drake", "drake interplanetary"),
+    ("espr", "esperia"),
+    ("gama", "gatac", "gatac manufacture"),
+    ("grey", "grey's market"),
+    ("grin", "greycat", "greycat industrial"),
+    ("krig", "kruger", "kruger intergalactic"),
+    ("misc", "musashi industrial & starflight concern"),
+    ("mrai", "mirai"),
+    ("orig", "origin", "origin jumpworks"),
+    ("rsi", "roberts space industries"),
+    ("tmbl", "tumbril", "tumbril land systems"),
+    ("vncl", "vanduul"),
+)
+_MANUFACTURER_ALIASES: dict[str, tuple[str, ...]] = {
+    alias: group for group in _MANUFACTURER_ALIAS_GROUPS for alias in group
+}
 
 
 def _compact_class_key(raw: str) -> str:
@@ -506,22 +531,30 @@ class I18nService:
         manufacturer_code: str = "",
     ) -> str:
         """
-        解析舰船制造商的中文标准名称，优先匹配内置全称及制造商代码，并回退远程缓存。
+        解析舰船制造商的中文标准名称（优先采用已同步的 StarCitizenToolBox 汉化源，
+        其次回退内置标准词典，同时兼容代码、简称与全称别名映射）。
 
         @param manufacturer: 制造商英文名称
-        @param manufacturer_code: 制造商代码（如 AEGS / DRAK）
+        @param manufacturer_code: 制造商代码（如 AEGS / DRAK / ORIG）
         @return: 中文制造商名称；未命中时返回空字符串
         """
-        for key in (
-            manufacturer.strip().lower(),
-            manufacturer_code.strip().lower(),
-        ):
-            if not key:
+        candidates: list[str] = []
+        for raw_key in (manufacturer_code, manufacturer):
+            norm = raw_key.strip().lower()
+            if not norm:
                 continue
-            if key in self._builtin_manufacturers:
-                return self._builtin_manufacturers[key]
+            if norm not in candidates:
+                candidates.append(norm)
+            for alias in _MANUFACTURER_ALIASES.get(norm, ()):
+                if alias not in candidates:
+                    candidates.append(alias)
+
+        for key in candidates:
             if key in self._cache_manufacturers:
                 return self._cache_manufacturers[key]
+        for key in candidates:
+            if key in self._builtin_manufacturers:
+                return self._builtin_manufacturers[key]
         return ""
 
     def is_default_always_available(self, key_or_name: str) -> bool:

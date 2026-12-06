@@ -40,6 +40,7 @@ const savingPass = ref(false);
 const totpSetupData = ref<TotpSetupResponse | null>(null);
 const totpConfirmCode = ref("");
 const totpBusy = ref(false);
+const totpError = ref("");
 const generatedBackupCodes = ref<string[]>([]);
 const regenOtpCode = ref("");
 const regenPassword = ref("");
@@ -337,28 +338,64 @@ async function submitPasswordChange(): Promise<void> {
 
 async function beginTotpSetup(): Promise<void> {
   totpBusy.value = true;
+  totpError.value = "";
   try {
     totpSetupData.value = await apiClient.setupTotp();
     totpConfirmCode.value = "";
   } catch (err) {
-    notify(err instanceof Error ? err.message : "生成 OTP 绑定二维码失败", "error");
+    const msg = err instanceof Error ? err.message : "生成 OTP 绑定二维码失败";
+    totpError.value = msg;
+    notify(msg, "error");
   } finally {
     totpBusy.value = false;
   }
 }
 
+function cancelTotpSetup(): void {
+  totpSetupData.value = null;
+  totpConfirmCode.value = "";
+  totpError.value = "";
+}
+
+async function copyTotpSecret(): Promise<void> {
+  const secret = totpSetupData.value?.secret || "";
+  if (!secret) {
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(secret);
+    notify("已复制 Base32 密钥到剪贴板", "success");
+  } catch {
+    notify("复制失败，请手动选中复制上方密钥", "info");
+  }
+}
+
 async function confirmEnableTotp(): Promise<void> {
+  totpError.value = "";
+  const cleanCode = totpConfirmCode.value.replace(/[\s-]+/g, "").trim();
+  if (!/^\d{6}$/.test(cleanCode)) {
+    const msg = "请输入验证器 App 中显示的 6 位数字动态口令";
+    totpError.value = msg;
+    notify(msg, "error");
+    return;
+  }
   totpBusy.value = true;
   try {
-    const res = await apiClient.enableTotp(totpConfirmCode.value.trim());
+    const res = await apiClient.enableTotp(cleanCode);
     profile.value = res.user;
     generatedBackupCodes.value = res.backup_codes || [];
     totpSetupData.value = null;
     totpConfirmCode.value = "";
-    await refreshBootstrapState();
+    try {
+      await refreshBootstrapState();
+    } catch {
+      // 绑定已落库；忽略随后一次引导状态刷新波动
+    }
     notify("OTP 二步验证已开启，请务必妥善保存下方一次性备用恢复码", "success");
   } catch (err) {
-    notify(err instanceof Error ? err.message : "OTP 验证失败", "error");
+    const msg = err instanceof Error ? err.message : "OTP 验证失败";
+    totpError.value = msg;
+    notify(msg, "error");
   } finally {
     totpBusy.value = false;
   }
@@ -366,6 +403,7 @@ async function confirmEnableTotp(): Promise<void> {
 
 async function confirmRegenerateBackupCodes(): Promise<void> {
   totpBusy.value = true;
+  totpError.value = "";
   try {
     const res = await apiClient.regenerateTotpBackupCodes({
       otp_code: regenOtpCode.value.trim(),
@@ -378,7 +416,9 @@ async function confirmRegenerateBackupCodes(): Promise<void> {
     await Promise.all([loadProfile(), refreshBootstrapState()]);
     notify("已重新生成 8 个一次性备用恢复码，旧备用码已全部作废", "success");
   } catch (err) {
-    notify(err instanceof Error ? err.message : "重新生成备用恢复码失败", "error");
+    const msg = err instanceof Error ? err.message : "重新生成备用恢复码失败";
+    totpError.value = msg;
+    notify(msg, "error");
   } finally {
     totpBusy.value = false;
   }
@@ -418,6 +458,7 @@ function downloadBackupCodes(): void {
 
 async function confirmDisableTotp(): Promise<void> {
   totpBusy.value = true;
+  totpError.value = "";
   try {
     profile.value = await apiClient.disableTotp({
       otp_code: disableCode.value.trim(),
@@ -430,7 +471,9 @@ async function confirmDisableTotp(): Promise<void> {
     await refreshBootstrapState();
     notify("已关闭 OTP 二步验证", "success");
   } catch (err) {
-    notify(err instanceof Error ? err.message : "解绑 OTP 失败", "error");
+    const msg = err instanceof Error ? err.message : "解绑 OTP 失败";
+    totpError.value = msg;
+    notify(msg, "error");
   } finally {
     totpBusy.value = false;
   }
@@ -592,6 +635,7 @@ onMounted(() => {
           </div>
 
           <template v-else-if="!profile.totp_enabled">
+            <p v-if="totpError" class="auth-error" role="alert">{{ totpError }}</p>
             <Transition name="holo-expand" mode="out-in">
               <div v-if="!totpSetupData" key="totp-idle">
                 <button
@@ -611,7 +655,13 @@ onMounted(() => {
                   <div class="qr-meta">
                     <strong style="font-size: 14px">1. 使用验证器 App 扫描左侧二维码</strong>
                     <p class="panel-sub">无法扫码时，请手动输入以下 Base32 密钥：</p>
-                    <code class="mono qr-secret" translate="no">{{ totpSetupData.secret }}</code>
+                    <div class="qr-secret-row">
+                      <code class="mono qr-secret" translate="no">{{ totpSetupData.secret }}</code>
+                      <button type="button" class="navbtn btn-sm" @click="copyTotpSecret">
+                        <Copy :size="13" aria-hidden="true" />
+                        复制密钥
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -622,18 +672,19 @@ onMounted(() => {
                       v-model="totpConfirmCode"
                       name="totp_confirm_code"
                       required
-                      maxlength="8"
+                      maxlength="12"
                       inputmode="numeric"
                       autocomplete="one-time-code"
                       spellcheck="false"
                       placeholder="000000"
                       class="input mono"
+                      @input="totpError = ''"
                     />
                   </label>
-                  <button type="button" class="navbtn" @click="totpSetupData = null">取消</button>
+                  <button type="button" class="navbtn" @click="cancelTotpSetup">取消</button>
                   <button type="submit" class="navbtn primary" :disabled="totpBusy">
                     <ShieldCheck :size="14" aria-hidden="true" />
-                    验证并开启 OTP
+                    {{ totpBusy ? "验证中…" : "验证并开启 OTP" }}
                   </button>
                 </form>
               </div>
@@ -977,7 +1028,7 @@ onMounted(() => {
             <div>
               <strong style="font-size: 14px">我的首页（在售舰船）默认筛选与排序</strong>
               <p class="panel-sub">
-                可选择跟随管理员配置的全站默认条件，或为自己固定常用条件（如「仅 WBCCU」）。
+                可选择跟随管理员配置的全站默认条件，或为自己固定常用条件（如「WBCCU」）。
               </p>
             </div>
             <label class="inline-check">

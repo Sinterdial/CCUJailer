@@ -141,6 +141,7 @@ export interface NearestFromShip {
   value: number;
   upgrade_cost: number;
   always_available: boolean;
+  in_store?: boolean;
 }
 
 export interface CcuItem {
@@ -190,6 +191,7 @@ export interface ShipItem {
   name_zh: string;
   auto_translated: boolean;
   manufacturer: string;
+  manufacturer_zh?: string;
   focus: string;
   size: string;
   production_status: string;
@@ -270,6 +272,7 @@ export interface StoreShip {
   name_zh: string;
   maker: string;
   maker_code: string;
+  maker_zh?: string;
   role: string;
   type: string;
   size: string;
@@ -463,6 +466,11 @@ export interface InviteCodeCreatePayload {
 
 export interface DynamicSettings {
   scrape_interval_seconds: number;
+  scrape_window_enabled: boolean;
+  scrape_window_utc_time: string;
+  scrape_window_before_minutes: number;
+  scrape_window_after_minutes: number;
+  scrape_window_interval_seconds: number;
   catalog_sync_interval_seconds: number;
   i18n_source_url: string;
   default_language: LanguageMode;
@@ -491,6 +499,11 @@ export interface DynamicSettings {
 
 export interface DynamicSettingsUpdatePayload {
   scrape_interval_seconds?: number;
+  scrape_window_enabled?: boolean;
+  scrape_window_utc_time?: string;
+  scrape_window_before_minutes?: number;
+  scrape_window_after_minutes?: number;
+  scrape_window_interval_seconds?: number;
   catalog_sync_interval_seconds?: number;
   i18n_source_url?: string;
   default_language?: LanguageMode;

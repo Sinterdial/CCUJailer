@@ -4,6 +4,7 @@ RESTful API Pydantic 请求体与响应体强类型 Schema 定义模块。
 所有接口严禁直接返回裸字典，且所有字段必须带有中文 Field(description="...") 说明。
 """
 
+import re
 from datetime import datetime
 from typing import Any, Literal
 
@@ -354,6 +355,19 @@ class TotpVerifyRequest(BaseModel):
 
     otp_code: str = Field(min_length=6, max_length=12, description="验证器 App 生成的 6 位动态口令")
 
+    @field_validator("otp_code", mode="before")
+    @classmethod
+    def _strip_otp_separators(cls, value: Any) -> str:
+        """
+        清理用户提交验证码中的空格与连字符分隔符。
+
+        @param value: 原始输入值
+        @return: 去除空白与连字符后的字符串
+        """
+        if value is None:
+            return ""
+        return re.sub(r"[\s-]+", "", str(value))
+
 
 class TotpEnableResponse(BaseModel):
     """
@@ -508,7 +522,7 @@ class InviteCodeToggleRequest(BaseModel):
 
 class StoreEditionSchema(BaseModel):
     """
-    单船在售或历史版本（Standard / Warbond / 10 Year / Best in Show）条目模型。
+    整船在售或历史版本（Standard / Warbond / 10 Year / Best in Show）条目模型。
     """
 
     label: str = Field(description="版本分类标签")
@@ -551,6 +565,7 @@ class NearestFromShipSchema(BaseModel):
     value: float = Field(description="起始底船当前估值（USD）")
     upgrade_cost: float = Field(description="从该船升级至目标 CCU 所需补齐差价（USD）")
     always_available: bool = Field(description="该起始底船是否在 RSI 商店常驻无限制可买")
+    in_store: bool = Field(default=False, description="该起始底船当前是否在 RSI 商店开放销售")
 
 
 class StoreUpgradeOptionSchema(BaseModel):
@@ -581,6 +596,9 @@ class StoreShipSchema(BaseModel):
     name_zh: str = Field(description="中文标准译名")
     maker: str = Field(description="制造商名称")
     maker_code: str = Field(description="制造商代码")
+    maker_zh: str = Field(
+        default="", description="制造商中文译名（优先取自 StarCitizenToolBox 汉化源）"
+    )
     role: str = Field(description="舰船角色定位")
     type: str = Field(description="舰船类型")
     size: str = Field(description="舰船体型尺寸")
@@ -595,8 +613,8 @@ class StoreShipSchema(BaseModel):
     img: str = Field(description="舰船缩略图 URL")
     rsi: str = Field(description="RSI 官方商店或百科页面链接")
     always_available: bool = Field(description="是否常驻无限制直购")
-    in_store: bool = Field(description="当前在单船商店或可直购列表中是否上架")
-    editions: list[StoreEditionSchema] = Field(description="关联的单船购买版本集合")
+    in_store: bool = Field(description="当前在整船商店或可直购列表中是否上架")
+    editions: list[StoreEditionSchema] = Field(description="关联的整船购买版本集合")
     modules: list[StoreModuleSchema] = Field(description="关联的在售模块列表")
     ccu: dict[str, int] | None = Field(default=None, description="升级基准 ref ID 与估值美分")
     upgrades: list[StoreUpgradeOptionSchema] = Field(description="当前在售的升级 CCU 选项")
@@ -759,12 +777,13 @@ class ShipItemResponse(BaseModel):
     name_zh: str = Field(description="中文标准译名")
     auto_translated: bool = Field(description="中文译名是否由 AI 兜底自动生成")
     manufacturer: str = Field(description="制造商名称")
+    manufacturer_zh: str = Field(default="", description="制造商中文译名")
     focus: str = Field(description="舰船定位")
     size: str = Field(description="舰船尺寸级别")
     production_status: str = Field(description="当前开发与飞行就绪状态")
     value: float = Field(description="升级估值（USD）")
     always_available: bool = Field(description="是否常驻无限制可买")
-    in_store: bool = Field(description="当前单船商店是否在售")
+    in_store: bool = Field(description="当前整船商店是否在售")
     store_url: str = Field(description="RSI 商店或舰船详情链接")
     image_url: str = Field(description="舰船缩略图 URL")
     updated_at: datetime = Field(description="记录最后更新 UTC 时间")
@@ -1063,7 +1082,29 @@ class DynamicSettingsResponse(BaseModel):
     动态系统配置响应模型。
     """
 
-    scrape_interval_seconds: int = Field(description="CCU 抓取检测间隔秒数")
+    scrape_interval_seconds: int = Field(
+        description="平时商店与 CCU 基础抓取间隔秒数（0 表示平时不巡检，仅在刷新窗口内巡检）"
+    )
+    scrape_window_enabled: bool = Field(
+        default=True,
+        description="是否在 RSI 官方每日刷新时间点附近开启高频巡检窗口",
+    )
+    scrape_window_utc_time: str = Field(
+        default="16:00",
+        description="RSI 官方每日刷新基准 UTC 时间（HH:MM，默认 16:00）",
+    )
+    scrape_window_before_minutes: int = Field(
+        default=5,
+        description="刷新窗口在基准时间前提前开始的分钟数",
+    )
+    scrape_window_after_minutes: int = Field(
+        default=45,
+        description="刷新窗口在基准时间后延后持续的分钟数",
+    )
+    scrape_window_interval_seconds: int = Field(
+        default=300,
+        description="刷新窗口期间的高频抓取检测间隔秒数",
+    )
     catalog_sync_interval_seconds: int = Field(description="舰船目录与词典同步间隔秒数")
     i18n_source_url: str = Field(description="远程汉化词典源 URL（支持 JSON 或 global.ini）")
     default_language: Literal["bilingual", "zh", "en"] = Field(
@@ -1112,7 +1153,36 @@ class DynamicSettingsUpdateRequest(BaseModel):
     """
 
     scrape_interval_seconds: int | None = Field(
-        default=None, ge=30, le=86400, description="CCU 抓取检测间隔（30-86400 秒）"
+        default=None,
+        ge=0,
+        le=86400,
+        description="平时商店与 CCU 基础抓取间隔（0 表示平时不巡检，或 30-86400 秒）",
+    )
+    scrape_window_enabled: bool | None = Field(
+        default=None,
+        description="是否在 RSI 官方每日刷新时间点附近开启高频巡检窗口",
+    )
+    scrape_window_utc_time: str | None = Field(
+        default=None,
+        description="RSI 官方每日刷新基准 UTC 时间（HH:MM，如 16:00）",
+    )
+    scrape_window_before_minutes: int | None = Field(
+        default=None,
+        ge=0,
+        le=180,
+        description="刷新窗口提前开始分钟数（0-180 分钟）",
+    )
+    scrape_window_after_minutes: int | None = Field(
+        default=None,
+        ge=5,
+        le=360,
+        description="刷新窗口延后持续分钟数（5-360 分钟）",
+    )
+    scrape_window_interval_seconds: int | None = Field(
+        default=None,
+        ge=30,
+        le=3600,
+        description="刷新窗口期间的高频抓取间隔（30-3600 秒）",
     )
     catalog_sync_interval_seconds: int | None = Field(
         default=None, ge=300, le=604800, description="目录与词典同步间隔（300-604800 秒）"
@@ -1170,6 +1240,40 @@ class DynamicSettingsUpdateRequest(BaseModel):
     upgrade_planner_enabled: bool | None = Field(
         default=None, description="是否启用升级路线规划（/plan）功能"
     )
+
+    @field_validator("scrape_interval_seconds")
+    @classmethod
+    def _validate_scrape_interval(cls, value: int | None) -> int | None:
+        """
+        校验平时基础巡检间隔须为 0（平时不巡检）或 30-86400 秒。
+
+        @param value: 基础巡检间隔秒数或 None
+        @return: 校验通过的秒数或 None
+        @raise ValueError: 当数值落在 1-29 区间时抛出
+        """
+        if value is not None and 0 < value < 30:
+            raise ValueError("平时基础巡检间隔必须为 0（平时不巡检）或 30-86400 秒")
+        return value
+
+    @field_validator("scrape_window_utc_time")
+    @classmethod
+    def _validate_window_utc_time(cls, value: str | None) -> str | None:
+        """
+        校验并规范化每日刷新基准 UTC 时间格式（HH:MM）。
+
+        @param value: 时间字符串或 None
+        @return: 补零后的标准 HH:MM 字符串或 None
+        @raise ValueError: 当时间格式或范围非法时抛出
+        """
+        if value is None:
+            return None
+        match = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*", value)
+        if not match:
+            raise ValueError("UTC 刷新时间格式必须为 HH:MM（例如 16:00）")
+        hour, minute = int(match.group(1)), int(match.group(2))
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            raise ValueError("UTC 刷新时间超出有效范围（00:00-23:59）")
+        return f"{hour:02d}:{minute:02d}"
 
     @field_validator("default_store_filters")
     @classmethod

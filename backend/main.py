@@ -217,7 +217,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         if settings.enable_scheduler:
             scheduler.start(
                 scrape_job=_scrape_job,
-                scrape_interval_provider=setting_service.get_scrape_interval,
+                scrape_schedule_provider=setting_service.get_scrape_schedule,
                 catalog_and_i18n_job=_catalog_and_i18n_job,
                 catalog_interval_provider=setting_service.get_catalog_sync_interval,
                 cleanup_job=_cleanup_job,

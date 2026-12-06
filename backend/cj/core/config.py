@@ -65,6 +65,11 @@ class SystemConfigKey(StrEnum):
     """
 
     SCRAPE_INTERVAL_SECONDS = "scrape_interval_seconds"
+    SCRAPE_WINDOW_ENABLED = "scrape_window_enabled"
+    SCRAPE_WINDOW_UTC_TIME = "scrape_window_utc_time"
+    SCRAPE_WINDOW_BEFORE_MINUTES = "scrape_window_before_minutes"
+    SCRAPE_WINDOW_AFTER_MINUTES = "scrape_window_after_minutes"
+    SCRAPE_WINDOW_INTERVAL_SECONDS = "scrape_window_interval_seconds"
     CATALOG_SYNC_INTERVAL_SECONDS = "catalog_sync_interval_seconds"
     I18N_SOURCE_URL = "i18n_source_url"
     DEFAULT_LANGUAGE = "default_language"
@@ -90,7 +95,12 @@ class SystemConfigKey(StrEnum):
 
 
 DEFAULT_DYNAMIC_SETTINGS: dict[SystemConfigKey, str] = {
-    SystemConfigKey.SCRAPE_INTERVAL_SECONDS: "300",
+    SystemConfigKey.SCRAPE_INTERVAL_SECONDS: "0",
+    SystemConfigKey.SCRAPE_WINDOW_ENABLED: "true",
+    SystemConfigKey.SCRAPE_WINDOW_UTC_TIME: "16:00",
+    SystemConfigKey.SCRAPE_WINDOW_BEFORE_MINUTES: "5",
+    SystemConfigKey.SCRAPE_WINDOW_AFTER_MINUTES: "45",
+    SystemConfigKey.SCRAPE_WINDOW_INTERVAL_SECONDS: "300",
     SystemConfigKey.CATALOG_SYNC_INTERVAL_SECONDS: "86400",
     SystemConfigKey.I18N_SOURCE_URL: DEFAULT_SCTOOLBOX_I18N_URL,
     SystemConfigKey.DEFAULT_LANGUAGE: "bilingual",

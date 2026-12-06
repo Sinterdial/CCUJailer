@@ -29,7 +29,9 @@ const DEFAULT_SORT_KEY = "ccujailer_user_default_sort";
 const STORE_PAGE_SIZE_KEY = "ccujailer_store_page_size";
 export const DEFAULT_STORE_PAGE_SIZE = 20;
 
-export const DEFAULT_DETAIL_CARD_ORDER = [
+const DETAILS_ORDER_MIGRATION_LOCAL_KEY = "ccujailer_details_order_v030_migrated_local";
+const DETAILS_ORDER_MIGRATION_SERVER_KEY = "ccujailer_details_order_v030_migrated_server";
+const LEGACY_DEFAULT_DETAIL_CARD_ORDER = [
   "ingame",
   "insurance",
   "weapons",
@@ -38,6 +40,41 @@ export const DEFAULT_DETAIL_CARD_ORDER = [
   "history",
   "cargo",
 ] as const;
+
+export const DEFAULT_DETAIL_CARD_ORDER = [
+  "history",
+  "donors",
+  "ingame",
+  "insurance",
+  "weapons",
+  "loadouts",
+  "cargo",
+] as const;
+
+function migrateLegacyDetailOrder(order: unknown, migrationKey: string): string[] {
+  const validList = Array.isArray(order)
+    ? order.filter((v): v is string => typeof v === "string")
+    : [];
+  if (validList.length === 0) {
+    return [...DEFAULT_DETAIL_CARD_ORDER];
+  }
+  const isLegacyDefault =
+    validList.length === LEGACY_DEFAULT_DETAIL_CARD_ORDER.length &&
+    LEGACY_DEFAULT_DETAIL_CARD_ORDER.every((id, idx) => validList[idx] === id);
+  if (!isLegacyDefault) {
+    return validList;
+  }
+  try {
+    if (localStorage.getItem(migrationKey) === "1") {
+      return validList;
+    }
+    localStorage.setItem(migrationKey, "1");
+    writeJsonStorage(DETAILS_ORDER_KEY, [...DEFAULT_DETAIL_CARD_ORDER]);
+  } catch {
+    // 忽略本地存储写入失败
+  }
+  return [...DEFAULT_DETAIL_CARD_ORDER];
+}
 
 const THEME_COLORS = {
   light: "#f5f7fa",
@@ -141,9 +178,7 @@ function readLocalPreferencesFallback(): UserPreferences {
     language_mode: readInitialLanguage(),
     theme_mode: readInitialTheme(),
     auec_rate: rateRaw,
-    details_card_order: Array.isArray(dOrder)
-      ? dOrder.filter((v): v is string => typeof v === "string")
-      : [...DEFAULT_DETAIL_CARD_ORDER],
+    details_card_order: migrateLegacyDetailOrder(dOrder, DETAILS_ORDER_MIGRATION_LOCAL_KEY),
     details_collapsed_cards: Array.isArray(dCollapsed)
       ? dCollapsed.filter((v): v is string => typeof v === "string")
       : [],
@@ -280,7 +315,7 @@ export const appStore = reactive({
     default_store_filters: [],
     default_store_sort: "price-desc",
     upgrade_planner_enabled: false,
-    app_version: "0.2.0",
+    app_version: "0.3.0",
     github_url: "https://github.com/Sinterdial/CCUJailer",
     user: null,
   } as AuthStatus,
@@ -321,8 +356,10 @@ function hydratePreferencesFromServer(serverPrefs: UserPreferences | undefined):
     language_mode: serverPrefs.language_mode ?? appStore.userPreferences.language_mode ?? "bilingual",
     theme_mode: serverPrefs.theme_mode ?? appStore.userPreferences.theme_mode ?? "system",
     auec_rate: serverPrefs.auec_rate ?? appStore.userPreferences.auec_rate ?? 500000,
-    details_card_order:
+    details_card_order: migrateLegacyDetailOrder(
       serverPrefs.details_card_order ?? [...DEFAULT_DETAIL_CARD_ORDER],
+      DETAILS_ORDER_MIGRATION_SERVER_KEY
+    ),
     details_collapsed_cards: serverPrefs.details_collapsed_cards ?? [],
     webhook_card_order: serverPrefs.webhook_card_order ?? [],
     webhook_collapsed_ids: serverPrefs.webhook_collapsed_ids ?? [],

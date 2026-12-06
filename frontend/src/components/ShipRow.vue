@@ -40,7 +40,7 @@ const explainWhy = ref(false);
 const CCU_TOOL_URL = "https://robertsspaceindustries.com/en/account/pledges";
 
 const SOLD_TAGS: Record<string, [string, string]> = {
-  time: ["限时开售", "仅在周年或厂商活动等限时促销期间开放购买"],
+  time: ["限时销售", "仅在周年或厂商活动等限时销售期间开放购买"],
   quantity: ["限量发售", "仅在特定时间限量分批抢购"],
   retiring: ["即将退市", "官方即将从公开商店下架该条目"],
 };
@@ -54,7 +54,7 @@ const anchorId = computed(() => `ship-${props.ship.key.replace(/\s+/g, "-")}`);
 const specsLine = computed(() => {
   const s = props.ship;
   const parts = [
-    formatManufacturer(s.maker, s.maker_code, appStore.languageMode),
+    formatManufacturer(s.maker, s.maker_code, appStore.languageMode, s.maker_zh || ""),
     formatShipRoleZh(s.role),
     formatShipSizeZh(s.size),
     s.crew ? `乘员 ${s.crew}` : "",
@@ -314,7 +314,14 @@ const nearestUpgradeRows = computed<NearestUpgradeRow[]>(() => {
       <p v-if="specsLine" class="specs">{{ specsLine }}</p>
 
       <p v-if="ship.weapons || ship.gold || soldTag" class="arms">
-        <span v-if="soldTag" class="tag sold" :title="soldTag[1]">{{ soldTag[0] }}</span>
+        <span
+          v-if="soldTag"
+          class="tag sold"
+          :class="{ 'sold-live': ship.in_store }"
+          :title="ship.in_store ? `${soldTag[1]}（当前正在商店在售）` : soldTag[1]"
+        >
+          {{ ship.in_store ? `${soldTag[0]} · 在售` : soldTag[0] }}
+        </span>
         <span
           v-if="ship.gold"
           class="tag"
@@ -342,7 +349,7 @@ const nearestUpgradeRows = computed<NearestUpgradeRow[]>(() => {
 
     <!-- 右侧采购区：WBCCU 卡片（置最左）+ 整船版本卡片（Warbond 整船 / BIS / 低强调 10 Year）+ 绿色游戏内卡片 -->
     <div class="buy">
-      <!-- 独立分列的 WBCCU 卡片：置最左展示，即使无单船 Warbond 也独立呈现 -->
+      <!-- 独立分列的 WBCCU 卡片：置最左展示，即使无整船 Warbond 也独立呈现 -->
       <a
         v-for="up in warbondUpgradeCards"
         :key="`wb-up-${up.sku}`"
@@ -533,7 +540,7 @@ const nearestUpgradeRows = computed<NearestUpgradeRow[]>(() => {
             </template>
             升级包需在 RSI 官网「My Hangar → Ship Upgrades」中选购；部分 Warbond 优惠限定特定起跳船，
             点击「我需要补多少？」选择你的可升级船即可向 RSI 核实准确差价。
-            注：RSI 升级商店（Ship Upgrades）与单船商店（Standalone Ships）相互独立，官方常在日常或活动期间单独放出 WBCCU 而不上架对应单船 Warbond 礼盒，因此可能出现下方有 WBCCU 卡片但无整船 Warbond 的情况。
+            注：RSI 升级商店（Ship Upgrades）与整船商店（Standalone Ships）相互独立，官方常在日常或活动期间单独放出 WBCCU 而不上架对应整船 Warbond 礼盒，因此可能出现下方有 WBCCU 卡片但无整船 Warbond 的情况。
             <a class="tool" :href="CCU_TOOL_URL" target="_blank" rel="noopener">前往 RSI 机库 ↗</a>
           </p>
         </Transition>
@@ -553,12 +560,23 @@ const nearestUpgradeRows = computed<NearestUpgradeRow[]>(() => {
           v-for="cand in row.candidates"
           :key="`${row.key}-${cand.name_en}`"
           class="nearest-pill"
-          :class="{ wb: row.isWarbond, always: cand.always_available }"
-          :title="`${cand.name_en} · 估值 $${cand.value}${cand.always_available ? ' · 常驻无限制可升级船' : ''}`"
+          :class="{
+            wb: row.isWarbond,
+            always: cand.always_available,
+            'limited-live': !cand.always_available && Boolean(cand.in_store),
+          }"
+          :title="`${cand.name_en} · 估值 $${cand.value}${
+            cand.always_available
+              ? ' · 常驻无限制可升级船'
+              : cand.in_store
+                ? ' · 限时销售（当前在售）'
+                : ' · 限时销售（当前未在售）'
+          }`"
         >
           <span>{{ formatShipDisplay(cand.name_en, cand.name_zh, appStore.languageMode) }}</span>
           <b>+${{ cand.upgrade_cost }}</b>
           <span v-if="cand.always_available" class="nearest-tag">常驻</span>
+          <span v-else-if="cand.in_store" class="nearest-tag live">在售</span>
         </span>
       </div>
     </div>

@@ -293,14 +293,25 @@ onMounted(() => {
               </template>
             </td>
             <td class="muted cell-meta">
-              {{ ship.manufacturer ? formatManufacturer(ship.manufacturer, "", appStore.languageMode) : "-" }}
+              {{
+                ship.manufacturer
+                  ? formatManufacturer(
+                      ship.manufacturer,
+                      "",
+                      appStore.languageMode,
+                      ship.manufacturer_zh || ""
+                    )
+                  : "-"
+              }}
               <template v-if="ship.focus"> · {{ formatShipRoleZh(ship.focus) }}</template>
             </td>
             <td class="mono">{{ ship.value > 0 ? `$${ship.value}` : "-" }}</td>
             <td>
               <span v-if="ship.always_available" class="pill info">常驻可买</span>
-              <span v-else-if="ship.in_store" class="pill good">当前在售</span>
-              <span v-else class="pill neutral">限时/未在售</span>
+              <span v-else-if="ship.in_store" class="pill limited-live">
+                <span class="live-dot" aria-hidden="true" />限时销售 · 在售
+              </span>
+              <span v-else class="pill neutral">限时销售</span>
             </td>
             <td class="align-right">
               <button

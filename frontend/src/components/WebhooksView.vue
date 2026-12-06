@@ -51,7 +51,7 @@ const WEBHOOK_EVENT_OPTIONS: { value: string; label: string; desc: string }[] = 
   {
     value: "store.warbond_ship",
     label: "Warbond 整船",
-    desc: "仅推送单船商店 Warbond 版本上架、返场或降价",
+    desc: "仅推送整船商店 Warbond 版本上架、返场或降价",
   },
   {
     value: "store.special_sale",

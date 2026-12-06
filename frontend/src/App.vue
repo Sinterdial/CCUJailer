@@ -159,12 +159,13 @@ async function handleManualRefresh(): Promise<void> {
   try {
     const res = await apiClient.refreshCcus({ syncCatalog: false, enrich: false });
     if (res.status === "ok") {
+      const delistedText = res.delisted > 0 ? `，下架 ${res.delisted}` : "";
       notify(
-        `同步完成：当前在售 ${res.seen_skus} 条 CCU（新上架 ${res.listed}，降价 ${res.price_changed}）`,
+        `同步完成：当前在售 ${res.seen_skus} 条 CCU（新上架 ${res.listed}，降价 ${res.price_changed}${delistedText}）`,
         "success"
       );
     } else {
-      notify(`同步未执行 (${res.status})：${res.reason}`, "error");
+      notify(`同步未执行 (${res.status})：${res.reason || "数据数量异常，已保护保留当前快照"}`, "error");
     }
     await refreshStoreData();
   } catch (err) {
@@ -598,7 +599,7 @@ onUnmounted(() => {
 
       <section v-else class="lede">
         <h1>
-          <b>{{ inStoreCount }} 艘舰船</b>在售。<span>其中 {{ ledeStats.warbondCount }} 款单船含 <span translate="no">Warbond</span> 版本，{{ ledeStats.tenYearCount }} 款含 <span translate="no">10 Year</span> 版本，{{ ledeStats.ccuWarbondCount }} 个 <span translate="no">WBCCU</span><template v-if="ledeStats.discountedCount">，{{ ledeStats.discountedCount }} 款单船直降</template><template v-if="ledeStats.limitedCount">，{{ ledeStats.limitedCount }} 款限量</template>。</span>
+          <b>{{ inStoreCount }} 艘舰船</b>在售。<span>其中 {{ ledeStats.warbondCount }} 款整船含 <span translate="no">Warbond</span> 版本，{{ ledeStats.tenYearCount }} 款含 <span translate="no">10 Year</span> 版本，{{ ledeStats.ccuWarbondCount }} 个 <span translate="no">WBCCU</span><template v-if="ledeStats.discountedCount">，{{ ledeStats.discountedCount }} 款整船直降</template><template v-if="ledeStats.limitedCount">，{{ ledeStats.limitedCount }} 款限量</template>。</span>
         </h1>
       </section>
 

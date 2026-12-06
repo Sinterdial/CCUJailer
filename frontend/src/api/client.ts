@@ -124,9 +124,18 @@ async function request<T>(
   if (!resp.ok) {
     let message = `请求失败 (${resp.status})`;
     try {
-      const errBody = (await resp.json()) as { detail?: string };
-      if (errBody?.detail) {
+      const errBody = (await resp.json()) as {
+        detail?: string | Array<{ msg?: string; message?: string }>;
+      };
+      if (typeof errBody?.detail === "string" && errBody.detail.trim()) {
         message = errBody.detail;
+      } else if (Array.isArray(errBody?.detail) && errBody.detail.length > 0) {
+        const parts = errBody.detail
+          .map((item) => (item && (item.msg || item.message)) || "")
+          .filter(Boolean);
+        if (parts.length > 0) {
+          message = parts.join("；");
+        }
       }
     } catch {
       // 忽略非 JSON 错误体

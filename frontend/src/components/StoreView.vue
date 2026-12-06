@@ -43,9 +43,9 @@ interface FilterDef {
 const SIZES: readonly string[] = SHIP_SIZES_ORDER;
 
 const GROUPS: [FilterGroup, string][] = [
-  ["editions", "单船在售版本"],
-  ["sold", "官方售卖规律"],
   ["upgrades", "舰船升级 (CCU)"],
+  ["editions", "整船在售版本"],
+  ["sold", "官方售卖规律"],
   ["game", "游戏内获取 (aUEC)"],
   ["ship", "舰船属性与厂商"],
 ];
@@ -65,7 +65,7 @@ function visibleUpgrades(
 const FILTERS: FilterDef[] = [
   {
     key: "warbond",
-    label: "单船 Warbond",
+    label: "整船 Warbond",
     group: "editions",
     match: (s) => s.editions.some((e) => e.in_store && e.label === "Warbond"),
   },
@@ -83,7 +83,7 @@ const FILTERS: FilterDef[] = [
   },
   {
     key: "sale",
-    label: "单船标价折扣",
+    label: "整船标价折扣",
     group: "editions",
     match: (s) =>
       s.editions.some((e) => e.in_store && e.list_price !== null && e.price < e.list_price),
@@ -102,21 +102,21 @@ const FILTERS: FilterDef[] = [
   },
   {
     key: "saleonly",
-    label: "限时开售 / 限量",
+    label: "限时销售 / 限量",
     group: "sold",
     match: (s) => s.sold === "time" || s.sold === "quantity",
   },
   {
     key: "deals",
-    label: "仅 WBCCU",
+    label: "WBCCU",
     group: "upgrades",
     match: (s, c, f) => visibleUpgrades(s, c, f).some((u) => Boolean(u.is_warbond)),
   },
   {
     key: "ccu",
-    label: "可升级 (CCU 在售)",
+    label: "普通 CCU",
     group: "upgrades",
-    match: (s, c, f) => visibleUpgrades(s, c, f).length > 0,
+    match: (s, c, f) => visibleUpgrades(s, c, f).some((u) => !u.is_warbond),
   },
   {
     key: "buyable",
@@ -244,8 +244,8 @@ function loadSavedRate(): number {
 interface ViewFilterSnapshot {
   searchQ: string;
   activeFilters: string[];
-  selectedMaker: string;
-  selectedSize: string;
+  selectedMakers: string[];
+  selectedSizes: string[];
   sortKey: string;
   fromShipKey: string;
   currentPage: number;
@@ -259,8 +259,8 @@ const savedSnapshots: Record<"store" | "all", ViewFilterSnapshot> = {
   store: {
     searchQ: "",
     activeFilters: getEffectiveDefaultStoreFilters(),
-    selectedMaker: "",
-    selectedSize: "",
+    selectedMakers: [],
+    selectedSizes: [],
     sortKey: getEffectiveDefaultStoreSort(),
     fromShipKey: "",
     currentPage: 1,
@@ -268,8 +268,8 @@ const savedSnapshots: Record<"store" | "all", ViewFilterSnapshot> = {
   all: {
     searchQ: "",
     activeFilters: [],
-    selectedMaker: "",
-    selectedSize: "",
+    selectedMakers: [],
+    selectedSizes: [],
     sortKey: "price-desc",
     fromShipKey: "",
     currentPage: 1,
@@ -289,8 +289,8 @@ const PAGE_SIZE_OPTIONS: { value: number; label: string }[] = [
 
 const searchQ = ref("");
 const activeFilters = ref<string[]>([...initialStoreFilters]);
-const selectedMaker = ref("");
-const selectedSize = ref("");
+const selectedMakers = ref<string[]>([]);
+const selectedSizes = ref<string[]>([]);
 const sortKey = ref(initialStoreSort);
 const fromShipKey = ref("");
 const currentPage = ref(1);
@@ -320,8 +320,8 @@ watch(
       savedSnapshots[prevMode] = {
         searchQ: searchQ.value,
         activeFilters: [...activeFilters.value],
-        selectedMaker: selectedMaker.value,
-        selectedSize: selectedSize.value,
+        selectedMakers: [...selectedMakers.value],
+        selectedSizes: [...selectedSizes.value],
         sortKey: sortKey.value,
         fromShipKey: fromShipKey.value,
         currentPage: currentPage.value,
@@ -330,8 +330,8 @@ watch(
       restoringSnapshot = true;
       searchQ.value = target.searchQ;
       activeFilters.value = [...target.activeFilters];
-      selectedMaker.value = target.selectedMaker;
-      selectedSize.value = target.selectedSize;
+      selectedMakers.value = [...target.selectedMakers];
+      selectedSizes.value = [...target.selectedSizes];
       sortKey.value = target.sortKey;
       fromShipKey.value = target.fromShipKey;
       currentPage.value = target.currentPage || 1;
@@ -342,11 +342,19 @@ watch(
   }
 );
 
-watch([searchQ, selectedMaker, selectedSize, fromShipKey], () => {
-  if (!restoringSnapshot) {
-    currentPage.value = 1;
+watch(
+  () => [
+    searchQ.value,
+    selectedMakers.value.join("\u0000"),
+    selectedSizes.value.join("\u0000"),
+    fromShipKey.value,
+  ],
+  () => {
+    if (!restoringSnapshot) {
+      currentPage.value = 1;
+    }
   }
-});
+);
 
 watch(
   () => appStore.preferencesSyncVersion,
@@ -384,13 +392,35 @@ const inStoreShips = computed(() => allShips.value.filter((s) => s.in_store));
 const sellableShips = computed(() =>
   allShips.value.filter((s) => s.in_store || s.upgrades.length > 0)
 );
+const makerMetaByName = computed(() => {
+  const map = new Map<string, { code: string; zh: string }>();
+  for (const s of allShips.value) {
+    if (!s.maker) {
+      continue;
+    }
+    const existing = map.get(s.maker);
+    if (!existing) {
+      map.set(s.maker, { code: s.maker_code || "", zh: s.maker_zh || "" });
+    } else {
+      if (!existing.code && s.maker_code) {
+        existing.code = s.maker_code;
+      }
+      if (!existing.zh && s.maker_zh) {
+        existing.zh = s.maker_zh;
+      }
+    }
+  }
+  return map;
+});
+
+function formatMakerByName(maker: string): string {
+  const meta = makerMetaByName.value.get(maker);
+  return formatManufacturer(maker, meta?.code || "", appStore.languageMode, meta?.zh || "");
+}
+
 const makersList = computed(() =>
-  [...new Set(allShips.value.map((s) => s.maker).filter(Boolean))].sort((a, b) =>
-    formatManufacturer(a, "", appStore.languageMode).localeCompare(
-      formatManufacturer(b, "", appStore.languageMode),
-      "zh-CN",
-      { sensitivity: "base" }
-    )
+  [...makerMetaByName.value.keys()].sort((a, b) =>
+    formatMakerByName(a).localeCompare(formatMakerByName(b), "zh-CN", { sensitivity: "base" })
   )
 );
 
@@ -485,31 +515,54 @@ function normText(raw: string): string {
   return raw.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/g, " ").trim();
 }
 
+const viewBasePool = computed(() => {
+  const activeDefs = FILTERS.filter((f) => activeFilters.value.includes(f.key));
+  return props.viewMode === "all"
+    ? allShips.value
+    : activeDefs.some((d) => UPGRADE_FILTERS.has(d.key))
+      ? sellableShips.value
+      : inStoreShips.value;
+});
+
+const makerCounts = computed(() => {
+  const map: Record<string, number> = {};
+  for (const s of viewBasePool.value) {
+    if (s.maker) {
+      map[s.maker] = (map[s.maker] || 0) + 1;
+    }
+  }
+  return map;
+});
+
+const sizeCounts = computed(() => {
+  const map: Record<string, number> = {};
+  for (const s of viewBasePool.value) {
+    if (s.size) {
+      map[s.size] = (map[s.size] || 0) + 1;
+    }
+  }
+  return map;
+});
+
 const shownShips = computed(() => {
   const q = normText(searchQ.value);
   const activeDefs = FILTERS.filter((f) => activeFilters.value.includes(f.key));
-  const pool =
-    props.viewMode === "all"
-      ? allShips.value
-      : activeDefs.some((d) => UPGRADE_FILTERS.has(d.key))
-        ? sellableShips.value
-        : inStoreShips.value;
 
-  const filtered = pool
+  const filtered = viewBasePool.value
     .filter((s) => {
       if (!q) {
         return true;
       }
       const hay = normText(
-        `${s.name_en} ${s.name_zh} ${s.maker} ${getManufacturerZh(s.maker, s.maker_code)} ${s.maker_code} ${s.role} ${formatShipRoleZh(s.role)} ${s.size} ${formatShipSizeZh(s.size)}`
+        `${s.name_en} ${s.name_zh} ${s.maker} ${getManufacturerZh(s.maker, s.maker_code, s.maker_zh || "")} ${s.maker_code} ${s.role} ${formatShipRoleZh(s.role)} ${s.size} ${formatShipSizeZh(s.size)}`
       );
       return hay.includes(q);
     })
     .filter((s) =>
       activeDefs.every((d) => d.match(s, effectiveCosts.value, fromShipKey.value))
     )
-    .filter((s) => !selectedMaker.value || s.maker === selectedMaker.value)
-    .filter((s) => !selectedSize.value || s.size === selectedSize.value)
+    .filter((s) => !selectedMakers.value.length || selectedMakers.value.includes(s.maker))
+    .filter((s) => !selectedSizes.value.length || selectedSizes.value.includes(s.size))
     .slice();
 
   const sorter = SORTS[sortKey.value] || SORTS["price-desc"];
@@ -536,22 +589,18 @@ const activeChipPills = computed(() => {
       });
     }
   }
-  if (selectedMaker.value) {
+  for (const maker of selectedMakers.value) {
     list.push({
-      id: "maker",
-      label: formatManufacturer(selectedMaker.value, "", appStore.languageMode),
-      remove: () => {
-        selectedMaker.value = "";
-      },
+      id: `maker:${maker}`,
+      label: `船厂: ${formatMakerByName(maker)}`,
+      remove: () => toggleMultiValue(selectedMakers.value, maker),
     });
   }
-  if (selectedSize.value) {
+  for (const size of selectedSizes.value) {
     list.push({
-      id: "size",
-      label: formatShipSizeZh(selectedSize.value),
-      remove: () => {
-        selectedSize.value = "";
-      },
+      id: `size:${size}`,
+      label: `尺寸: ${formatShipSizeZh(size)}`,
+      remove: () => toggleMultiValue(selectedSizes.value, size),
     });
   }
   return list;
@@ -562,23 +611,27 @@ const hasAnyFilter = computed(
     Boolean(
       searchQ.value ||
         activeFilters.value.length ||
-        selectedMaker.value ||
-        selectedSize.value ||
+        selectedMakers.value.length ||
+        selectedSizes.value.length ||
         fromShipKey.value
     )
 );
+
+function toggleMultiValue(target: string[], value: string): void {
+  const idx = target.indexOf(value);
+  if (idx === -1) {
+    target.push(value);
+  } else {
+    target.splice(idx, 1);
+  }
+  currentPage.value = 1;
+}
 
 function toggleFilter(key: string): void {
   if (props.viewMode === "store") {
     userEditedStoreDefaults.value = true;
   }
-  const idx = activeFilters.value.indexOf(key);
-  if (idx === -1) {
-    activeFilters.value.push(key);
-  } else {
-    activeFilters.value.splice(idx, 1);
-  }
-  currentPage.value = 1;
+  toggleMultiValue(activeFilters.value, key);
 }
 
 function clearAllFilters(): void {
@@ -587,8 +640,8 @@ function clearAllFilters(): void {
   }
   searchQ.value = "";
   activeFilters.value = [];
-  selectedMaker.value = "";
-  selectedSize.value = "";
+  selectedMakers.value = [];
+  selectedSizes.value = [];
   fromShipKey.value = "";
   currentPage.value = 1;
 }
@@ -627,8 +680,8 @@ const listRevealKey = computed(() =>
     props.viewMode,
     searchQ.value.trim(),
     [...activeFilters.value].sort().join(","),
-    selectedMaker.value,
-    selectedSize.value,
+    [...selectedMakers.value].sort().join(","),
+    [...selectedSizes.value].sort().join(","),
     sortKey.value,
     fromShipKey.value,
     safeCurrentPage.value,
@@ -746,7 +799,7 @@ const calcEligibleOptions = computed(() => {
     }
     const shipObj = allShips.value.find((s) => s.key === opt.key);
     const hay = normText(
-      `${opt.label} ${shipObj?.name_en || ""} ${shipObj?.name_zh || ""} ${shipObj?.maker || ""} ${shipObj ? getManufacturerZh(shipObj.maker, shipObj.maker_code) : ""}`
+      `${opt.label} ${shipObj?.name_en || ""} ${shipObj?.name_zh || ""} ${shipObj?.maker || ""} ${shipObj ? getManufacturerZh(shipObj.maker, shipObj.maker_code, shipObj.maker_zh || "") : ""}`
     );
     return hay.includes(q);
   });
@@ -1016,20 +1069,65 @@ onUnmounted(() => {
             aUEC
           </label>
 
-          <div v-if="groupKey === 'ship'" class="selects">
-            <select id="maker" v-model="selectedMaker" aria-label="制造商">
-              <option value="">全部制造商</option>
-              <option v-for="maker in makersList" :key="maker" :value="maker">
-                {{ formatManufacturer(maker, "", appStore.languageMode) }}
-              </option>
-            </select>
-            <select id="size" v-model="selectedSize" aria-label="舰船体型">
-              <option value="">全部尺寸体型</option>
-              <option v-for="sz in SIZES" :key="sz" :value="sz">
-                {{ formatShipSizeZh(sz) }}
-              </option>
-            </select>
-          </div>
+          <template v-if="groupKey === 'ship'">
+            <div class="subfilter-block">
+              <div class="subfilter-head">
+                <span class="subfilter-title">
+                  舰船体型 / 尺寸（可多选<template v-if="selectedSizes.length"> · 已选 {{ selectedSizes.length }}</template>）
+                </span>
+                <button
+                  v-if="selectedSizes.length"
+                  type="button"
+                  class="link subfilter-clear"
+                  @click="selectedSizes = []"
+                >
+                  清空尺寸
+                </button>
+              </div>
+              <div class="chips" role="group" aria-label="舰船体型多选">
+                <button
+                  v-for="sz in SIZES"
+                  :key="sz"
+                  type="button"
+                  class="chip"
+                  :aria-pressed="selectedSizes.includes(sz)"
+                  @click="toggleMultiValue(selectedSizes, sz)"
+                >
+                  {{ formatShipSizeZh(sz) }}
+                  <span class="n">{{ sizeCounts[sz] || 0 }}</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="subfilter-block">
+              <div class="subfilter-head">
+                <span class="subfilter-title">
+                  制造商 / 船厂（可多选<template v-if="selectedMakers.length"> · 已选 {{ selectedMakers.length }}</template>）
+                </span>
+                <button
+                  v-if="selectedMakers.length"
+                  type="button"
+                  class="link subfilter-clear"
+                  @click="selectedMakers = []"
+                >
+                  清空船厂
+                </button>
+              </div>
+              <div class="chips maker-chips" role="group" aria-label="制造商多选">
+                <button
+                  v-for="maker in makersList"
+                  :key="maker"
+                  type="button"
+                  class="chip"
+                  :aria-pressed="selectedMakers.includes(maker)"
+                  @click="toggleMultiValue(selectedMakers, maker)"
+                >
+                  {{ formatMakerByName(maker) }}
+                  <span class="n">{{ makerCounts[maker] || 0 }}</span>
+                </button>
+              </div>
+            </div>
+          </template>
         </section>
 
         <div class="sheet-foot">
@@ -1058,78 +1156,80 @@ onUnmounted(() => {
       正在加载商店数据，请稍候…
     </p>
 
-    <ul v-else-if="shownShips.length > 0" class="ships">
-      <ShipRow
-        v-for="(ship, idx) in paginatedShips"
-        :key="`${revealGeneration}-${ship.id}`"
-        :ship="ship"
-        :rate="auecRate"
-        :from-key="fromShipKey"
-        :from-name="fromShip ? formatShipDisplay(fromShip.name_en, fromShip.name_zh) : ''"
-        :from-price-cents="fromPriceCents"
-        :costs-map="effectiveCosts"
-        :is-estimate="!currentRefId || lookupState === 'error'"
-        :game-version="appStore.storeData.game_version"
-        :by-value-sort="sortKey === 'value'"
-        :planner-enabled="plannerEnabled"
-        :stagger-index="Math.min(idx, 12)"
-        @pick-from-ship="openUpgradeCalcModal"
-        @plan-route="emit('planRoute', $event)"
-        @open-details="openDetailsModal"
-      />
-    </ul>
+    <template v-else-if="shownShips.length > 0">
+      <ul class="ships">
+        <ShipRow
+          v-for="(ship, idx) in paginatedShips"
+          :key="`${revealGeneration}-${ship.id}`"
+          :ship="ship"
+          :rate="auecRate"
+          :from-key="fromShipKey"
+          :from-name="fromShip ? formatShipDisplay(fromShip.name_en, fromShip.name_zh) : ''"
+          :from-price-cents="fromPriceCents"
+          :costs-map="effectiveCosts"
+          :is-estimate="!currentRefId || lookupState === 'error'"
+          :game-version="appStore.storeData.game_version"
+          :by-value-sort="sortKey === 'value'"
+          :planner-enabled="plannerEnabled"
+          :stagger-index="Math.min(idx, 12)"
+          @pick-from-ship="openUpgradeCalcModal"
+          @plan-route="emit('planRoute', $event)"
+          @open-details="openDetailsModal"
+        />
+      </ul>
 
-    <nav
-      v-if="shownShips.length > 0 && pageSize > 0 && totalPages > 1"
-      class="pagination-bar"
-      aria-label="舰船列表分页"
-    >
-      <span class="muted cell-meta">
-        显示第 {{ (safeCurrentPage - 1) * pageSize + 1 }}–{{
-          Math.min(safeCurrentPage * pageSize, shownShips.length)
-        }} 艘，共 {{ shownShips.length }} 艘
-      </span>
-      <div class="pagination-pages">
-        <button
-          type="button"
-          class="navbtn btn-sm pagination-btn"
-          :disabled="safeCurrentPage <= 1"
-          aria-label="上一页"
-          @click="goToPage(safeCurrentPage - 1)"
-        >
-          <ChevronLeft :size="14" aria-hidden="true" />
-          上一页
-        </button>
-        <template v-for="(p, idx) in visiblePageNumbers" :key="p">
-          <span
-            v-if="idx > 0 && p - visiblePageNumbers[idx - 1] > 1"
-            class="pagination-ellipsis"
-            aria-hidden="true"
-          >
-            …
-          </span>
+      <nav
+        v-if="pageSize > 0 && totalPages > 1"
+        class="pagination-bar"
+        aria-label="舰船列表分页"
+      >
+        <span class="muted cell-meta">
+          显示第 {{ (safeCurrentPage - 1) * pageSize + 1 }}–{{
+            Math.min(safeCurrentPage * pageSize, shownShips.length)
+          }} 艘，共 {{ shownShips.length }} 艘
+        </span>
+        <div class="pagination-pages">
           <button
             type="button"
             class="navbtn btn-sm pagination-btn"
-            :class="{ primary: p === safeCurrentPage }"
-            :aria-current="p === safeCurrentPage ? 'page' : undefined"
-            @click="goToPage(p)"
+            :disabled="safeCurrentPage <= 1"
+            aria-label="上一页"
+            @click="goToPage(safeCurrentPage - 1)"
           >
-            {{ p }}
+            <ChevronLeft :size="14" aria-hidden="true" />
+            上一页
           </button>
-        </template>
-        <button
-          type="button"
-          class="navbtn btn-sm pagination-btn"
-          :disabled="safeCurrentPage >= totalPages"
-          aria-label="下一页"
-          @click="goToPage(safeCurrentPage + 1)"
-        >
-          下一页
-          <ChevronRight :size="14" aria-hidden="true" />
-        </button>
-      </div>
-    </nav>
+          <template v-for="(p, idx) in visiblePageNumbers" :key="p">
+            <span
+              v-if="idx > 0 && p - visiblePageNumbers[idx - 1] > 1"
+              class="pagination-ellipsis"
+              aria-hidden="true"
+            >
+              …
+            </span>
+            <button
+              type="button"
+              class="navbtn btn-sm pagination-btn"
+              :class="{ primary: p === safeCurrentPage }"
+              :aria-current="p === safeCurrentPage ? 'page' : undefined"
+              @click="goToPage(p)"
+            >
+              {{ p }}
+            </button>
+          </template>
+          <button
+            type="button"
+            class="navbtn btn-sm pagination-btn"
+            :disabled="safeCurrentPage >= totalPages"
+            aria-label="下一页"
+            @click="goToPage(safeCurrentPage + 1)"
+          >
+            下一页
+            <ChevronRight :size="14" aria-hidden="true" />
+          </button>
+        </div>
+      </nav>
+    </template>
 
     <p v-else class="empty">
       没有找到符合当前筛选条件的舰船，请尝试放宽筛选或更改搜索关键词。

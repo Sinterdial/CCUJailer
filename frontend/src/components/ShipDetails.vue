@@ -149,10 +149,10 @@ const MISSILE_LABELS: Record<string, string> = {
 };
 
 const SOLD_DESC: Record<string, string> = {
-  time: "仅在限时大型活动期间短暂返场销售",
+  time: "仅在限时大型活动期间短暂开放限时销售",
   quantity: "仅在限时定量抢购波次中放出库存",
   retiring: "官方已宣布或即将从公开商店退市",
-  always: "通常在公开单船商店长期开放直购",
+  always: "通常在公开整船商店长期开放直购",
 };
 
 function lowestPrice(list: [number, string][]): number {
@@ -285,7 +285,10 @@ const wikiSearchUrl = computed(
 );
 
 const upgradeDonors = computed(() =>
-  props.ship.upgrades.filter((u) => (u.nearest_from_ships?.length || 0) > 0)
+  props.ship.upgrades
+    .filter((u) => (u.nearest_from_ships?.length || 0) > 0)
+    .slice()
+    .sort((a, b) => Number(Boolean(b.is_warbond)) - Number(Boolean(a.is_warbond)) || a.price - b.price)
 );
 
 const hasCargoGrid = computed(() =>
@@ -771,10 +774,18 @@ const {
                 <strong>
                   {{ up.label }} · {{ moneyFromCents(up.price) }}
                   <span v-if="up.is_warbond" class="pill warn pill-inline">WBCCU</span>
+                  <span v-else class="pill neutral pill-inline">普通 CCU</span>
                 </strong>
-                <span class="muted small">推荐从下方最接近价值的可升级船升级至此 SKU</span>
+                <span class="muted small">
+                  <template v-if="(up.nearest_from_ships?.length || 0) > 5">
+                    默认显示最近 5 艘（共 {{ up.nearest_from_ships?.length }} 艘，向下滚动查看更多）
+                  </template>
+                  <template v-else>
+                    推荐从下方最接近价值的可升级船升级至此 SKU
+                  </template>
+                </span>
               </div>
-              <div class="table-wrap">
+              <div class="table-wrap donors-scroll-wrap">
                 <table class="hist">
                   <thead>
                     <tr>
@@ -785,13 +796,20 @@ const {
                     </tr>
                   </thead>
                   <tbody>
-                    <tr v-for="cand in up.nearest_from_ships || []" :key="cand.name_en">
+                    <tr
+                      v-for="cand in up.nearest_from_ships || []"
+                      :key="cand.name_en"
+                      :class="{ 'donor-row-live': !cand.always_available && Boolean(cand.in_store) }"
+                    >
                       <td>{{ formatShipDisplay(cand.name_en, cand.name_zh, appStore.languageMode) }}</td>
                       <td class="num">${{ cand.value.toLocaleString("en-US") }}</td>
                       <td class="num"><b>+${{ cand.upgrade_cost.toLocaleString("en-US") }}</b></td>
                       <td>
                         <span v-if="cand.always_available" class="pill good">常驻直购</span>
-                        <span v-else class="pill neutral">限时返场</span>
+                        <span v-else-if="cand.in_store" class="pill limited-live">
+                          <span class="live-dot" aria-hidden="true" />限时销售 · 在售
+                        </span>
+                        <span v-else class="pill neutral">限时销售</span>
                       </td>
                     </tr>
                   </tbody>
@@ -837,7 +855,7 @@ const {
                 <tr v-for="([dateStr, usd, isWb, src], rowIdx) in shownHistory" :key="rowIdx">
                   <td>{{ formatMonth(dateStr) }}</td>
                   <td :class="{ wb: isWb }">{{ isWb ? "Warbond" : "Standard" }}</td>
-                  <td class="muted">{{ src === "upgrade" ? "升级商店 (CCU)" : "单船商店" }}</td>
+                  <td class="muted">{{ src === "upgrade" ? "升级商店 (CCU)" : "整船商店" }}</td>
                   <td class="num">${{ usd.toLocaleString("en-US") }}</td>
                 </tr>
               </tbody>
@@ -851,7 +869,7 @@ const {
           >
             {{ showAllHistory ? "收起历史记录" : `展开全部 ${historyRowsDesc.length} 条记录` }}
           </button>
-          <p class="muted small">升级商店记录为该船作为 CCU 目标的机身估值，可能与单船购买折扣价不同。</p>
+          <p class="muted small">升级商店记录为该船作为 CCU 目标的机身估值，可能与整船购买折扣价不同。</p>
         </template>
 
         <!-- 7. 俯视货舱网格 -->

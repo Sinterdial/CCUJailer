@@ -77,12 +77,12 @@ logger = get_logger(__name__)
 _USERNAME_SAFE_RE = re.compile(r"[^a-zA-Z0-9_.-]+")
 _ALLOWED_ID_TOKEN_ALGS = ["RS256", "RS384", "RS512", "ES256", "ES384", "EdDSA"]
 _VALID_DETAIL_CARD_IDS = (
+    "history",
+    "donors",
     "ingame",
     "insurance",
     "weapons",
     "loadouts",
-    "donors",
-    "history",
     "cargo",
 )
 
@@ -368,6 +368,16 @@ def _build_pkce_challenge(verifier: str) -> str:
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
+def _normalize_otp_digits(raw: str) -> str:
+    """
+    清洗用户输入的 TOTP 数字验证码（去除空白与连字符分隔符）。
+
+    @param raw: 原始输入验证码字符串
+    @return: 连续字符的验证码文本
+    """
+    return re.sub(r"[\s-]+", "", raw or "")
+
+
 def _render_totp_qr_svg(provisioning_uri: str) -> str:
     """
     将 otpauth:// 配对 URI 纯本地渲染为内联 SVG 二维码，不向任何外部图床请求数据。
@@ -377,7 +387,16 @@ def _render_totp_qr_svg(provisioning_uri: str) -> str:
     """
     qr = segno.make(provisioning_uri, error="M")
     buf = io.BytesIO()
-    qr.save(buf, kind="svg", xmldecl=False, scale=5, border=2, dark="#1b1915", light="#ffffff")
+    qr.save(
+        buf,
+        kind="svg",
+        xmldecl=False,
+        scale=5,
+        border=4,
+        dark="#000000",
+        light="#ffffff",
+        omitsize=True,
+    )
     return buf.getvalue().decode("utf-8")
 
 
@@ -525,6 +544,7 @@ class AuthService:
                     "role": principal.role,
                     "is_active": principal.is_active,
                     "totp_enabled": principal.totp_enabled,
+                    "totp_backup_codes_remaining": principal.totp_backup_codes_remaining,
                     "has_password": principal.has_password,
                     "oidc_bound": principal.oidc_bound,
                     "passkey_count": principal.passkey_count,
@@ -645,7 +665,7 @@ class AuthService:
 
         user_id = int(payload.get("sub") or 0)
         token_ver = int(payload.get("ver") or -1)
-        clean_code = otp_code.strip().replace(" ", "")
+        clean_code = _normalize_otp_digits(otp_code)
 
         async with self._session_factory() as session:
             async with session.begin():
@@ -655,9 +675,17 @@ class AuthService:
                 if not user.totp_enabled or not user.totp_secret_encrypted:
                     raise AuthError("invalid_otp", "当前账号未开启 OTP 二步验证")
 
-                secret = decrypt_secret(user.totp_secret_encrypted, self._secret_key)
+                try:
+                    secret = decrypt_secret(user.totp_secret_encrypted, self._secret_key)
+                except ValueError as exc:
+                    logger.warning(
+                        "Failed to decrypt TOTP secret for user '%s' during login", user.username
+                    )
+                    raise AuthError(
+                        "invalid_otp", "账号 OTP 密钥状态异常，请联系管理员重置"
+                    ) from exc
                 used_backup = False
-                if not pyotp.TOTP(secret).verify(clean_code, valid_window=1):
+                if not pyotp.TOTP(secret).verify(clean_code, valid_window=2):
                     matched, remaining = match_and_consume_backup_code(
                         user.id,
                         otp_code,
@@ -793,9 +821,11 @@ class AuthService:
         @param user_id: 用户主键 ID
         @param otp_code: 6 位数字动态码
         @return: (更新后的用户摘要字典, 仅本次展示的 8 个明文备用恢复码)
-        @raise AuthError: 尚未发起绑定或动态码验证失败时抛出
+        @raise AuthError: 尚未发起绑定、密钥失效或动态码验证失败时抛出
         """
-        clean_code = otp_code.strip().replace(" ", "")
+        clean_code = _normalize_otp_digits(otp_code)
+        if not clean_code.isdigit() or len(clean_code) != 6:
+            raise AuthError("invalid_otp", "请输入验证器生成的 6 位数字动态口令")
         backup_codes = generate_totp_backup_codes(8)
         async with self._session_factory() as session:
             async with session.begin():
@@ -804,9 +834,24 @@ class AuthService:
                     raise AuthError("not_found", "用户不存在")
                 if not user.totp_pending_encrypted:
                     raise AuthError("invalid_input", "请先点击生成 OTP 绑定二维码")
-                pending_secret = decrypt_secret(user.totp_pending_encrypted, self._secret_key)
-                if not pyotp.TOTP(pending_secret).verify(clean_code, valid_window=1):
-                    raise AuthError("invalid_otp", "动态口令不匹配，请检查手机时间是否同步")
+                try:
+                    pending_secret = decrypt_secret(
+                        user.totp_pending_encrypted, self._secret_key
+                    )
+                except ValueError as exc:
+                    user.totp_pending_encrypted = None
+                    raise AuthError(
+                        "invalid_input", "当前 OTP 绑定密钥已失效，请重新点击生成二维码"
+                    ) from exc
+                if not pyotp.TOTP(pending_secret).verify(clean_code, valid_window=2):
+                    logger.warning(
+                        "TOTP enable code mismatch for user_id=%d at utc=%s",
+                        user_id,
+                        utc_now().isoformat(),
+                    )
+                    raise AuthError(
+                        "invalid_otp", "动态口令不匹配，请确认手机与服务器时间已自动同步"
+                    )
                 user.totp_secret_encrypted = encrypt_secret(pending_secret, self._secret_key)
                 user.totp_pending_encrypted = None
                 user.totp_enabled = True
@@ -835,7 +880,7 @@ class AuthService:
         @return: 新生成的明文备用恢复码列表
         @raise AuthError: 未开启 OTP 或凭据核验失败时抛出
         """
-        clean_code = otp_code.strip().replace(" ", "")
+        clean_code = _normalize_otp_digits(otp_code)
         backup_codes = generate_totp_backup_codes(8)
         async with self._session_factory() as session:
             async with session.begin():
@@ -847,8 +892,11 @@ class AuthService:
 
                 verified = False
                 if clean_code:
-                    secret = decrypt_secret(user.totp_secret_encrypted, self._secret_key)
-                    verified = pyotp.TOTP(secret).verify(clean_code, valid_window=1)
+                    try:
+                        secret = decrypt_secret(user.totp_secret_encrypted, self._secret_key)
+                        verified = pyotp.TOTP(secret).verify(clean_code, valid_window=2)
+                    except ValueError:
+                        verified = False
                 if not verified and current_password and user.password_hash:
                     verified = verify_password(current_password, user.password_hash)
                 if not verified:
@@ -880,7 +928,7 @@ class AuthService:
         @return: 更新后的用户摘要字典
         @raise AuthError: 凭据校验失败时抛出
         """
-        clean_code = otp_code.strip().replace(" ", "")
+        clean_code = _normalize_otp_digits(otp_code)
         async with self._session_factory() as session:
             async with session.begin():
                 user = await self._user_repo.get_by_id(session, user_id)
@@ -888,8 +936,11 @@ class AuthService:
                     raise AuthError("not_found", "用户不存在")
                 verified = False
                 if clean_code and user.totp_secret_encrypted:
-                    secret = decrypt_secret(user.totp_secret_encrypted, self._secret_key)
-                    verified = pyotp.TOTP(secret).verify(clean_code, valid_window=1)
+                    try:
+                        secret = decrypt_secret(user.totp_secret_encrypted, self._secret_key)
+                        verified = pyotp.TOTP(secret).verify(clean_code, valid_window=2)
+                    except ValueError:
+                        verified = False
                 if not verified and clean_code and user.totp_backup_codes:
                     verified, _ = match_and_consume_backup_code(
                         user.id,

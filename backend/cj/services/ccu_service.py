@@ -49,6 +49,8 @@ from cj.services.i18n_service import I18nService, build_search_index
 logger = get_logger(__name__)
 
 MIN_LISTED_SHARE = 0.5
+CONTRACTION_MIN_VALID_SKUS = 15
+CONTRACTION_TOLERANCE_SHARE = 0.2
 MISSES_BEFORE_DELISTED = 2
 COSTS_CACHE_TTL_SECONDS = 600
 PLAN_MIN_COVERAGE_SHARE = 0.8
@@ -147,12 +149,14 @@ class ShipCandidate:
     @ivar name_zh: 中文船名
     @ivar value_cents: 舰船当前升级估值（美分）
     @ivar always_available: 是否在商店常驻无限制可买
+    @ivar in_store: 当前是否在单船商店开放销售
     """
 
     name_en: str
     name_zh: str
     value_cents: int
     always_available: bool
+    in_store: bool = False
 
 
 def find_nearest_from_ships(
@@ -163,8 +167,8 @@ def find_nearest_from_ships(
     """
     计算距离目标 CCU 实际购买价最近的可用起始底船列表（纯函数核心算法）。
 
-    筛选所有价值严格小于 target_price_cents 的舰船并按价值降序排列，同时保障结果中
-    尽可能包含常驻可买底船以便玩家直接购买起点，精确计算每艘船需补差价。
+    筛选所有价值严格小于 target_price_cents 的舰船并按价值降序排列（同价位优先常驻直购，
+    其次当前在售），同时保障结果中尽可能包含常驻可买底船以便玩家直接购买起点。
 
     @param target_price_cents: 目标 CCU 实际购买价格（美分，WBCCU 取优惠价，普通 CCU 取原价）
     @param candidate_ships: 当前全量候选舰船列表
@@ -178,12 +182,19 @@ def find_nearest_from_ships(
     if limit <= 0:
         return []
 
-    # 2. 筛选严格低于目标价的有效船只并按价值降序、常驻优先排序
+    # 2. 筛选严格低于目标价的有效船只并按价值降序、常驻优先、在售次之排序
     eligible = [ship for ship in candidate_ships if 0 < ship.value_cents < target_price_cents]
     if not eligible:
         return []
 
-    eligible.sort(key=lambda s: (-s.value_cents, not s.always_available, s.name_en.lower()))
+    eligible.sort(
+        key=lambda s: (
+            -s.value_cents,
+            not s.always_available,
+            not s.in_store,
+            s.name_en.lower(),
+        )
+    )
     selected = eligible[:limit]
 
     # 3. 若前 limit 项中没有常驻可买船，则将末位替换为距离最近的常驻底船
@@ -192,7 +203,7 @@ def find_nearest_from_ships(
         if always_pool:
             selected[-1] = always_pool[0]
 
-    # 4. 组装标准输出结构并计算每艘船的美元估值与补差价
+    # 4. 组装标准输出结构并计算每艘船的美元估值、补差价与当前在售状态
     return [
         {
             "name_en": ship.name_en,
@@ -200,6 +211,7 @@ def find_nearest_from_ships(
             "value": round(ship.value_cents / 100, 2),
             "upgrade_cost": round((target_price_cents - ship.value_cents) / 100, 2),
             "always_available": ship.always_available,
+            "in_store": ship.in_store,
         }
         for ship in selected
     ]
@@ -232,6 +244,8 @@ class CcuService:
     @ivar _store_repo: 单船商店与升级路线仓库
     @ivar _enrichment: 第三方数据富化客户端（Wiki / UEX / sc-cargo）
     @ivar _settings: 可选静态配置实例
+    @ivar _pending_store_drop: 单船商店大促结束大幅回落的待二次确认快照
+    @ivar _pending_ccu_drop: 升级商店大促结束大幅回落的待二次确认快照
     """
 
     def __init__(
@@ -273,6 +287,86 @@ class CcuService:
         self._settings = settings
         self._costs_cache: dict[int, tuple[float, dict[str, int]]] = {}
         self._costs_locks: dict[int, asyncio.Lock] = {}
+        self._pending_store_drop: tuple[int, set[str]] | None = None
+        self._pending_ccu_drop: tuple[int, set[int]] | None = None
+
+    @property
+    def has_pending_store_contraction(self) -> bool:
+        """
+        返回单船商店当前是否处于等待二次确认的大促回落状态。
+
+        @return: 若已记录待复核回落快照返回 True
+        """
+        return self._pending_store_drop is not None
+
+    @property
+    def has_pending_ccu_contraction(self) -> bool:
+        """
+        返回升级商店当前是否处于等待二次确认的大促回落状态。
+
+        @return: 若已记录待复核回落快照返回 True
+        """
+        return self._pending_ccu_drop is not None
+
+    @staticmethod
+    def _is_limited_pledge_availability(ship: Ship) -> bool:
+        """
+        判断舰船在 Wiki 记录的售卖规律是否属于限时或限量类别。
+
+        @param ship: 舰船 ORM 实体
+        @return: 若属于限时（time）或限量（quantity）返回 True
+        """
+        return (ship.pledge_availability or "").strip().lower() in ("time", "quantity")
+
+    def _resolve_always_available(self, ship: Ship, in_regular_store: bool) -> bool:
+        """
+        结合 Wiki 售卖规律与商店在售信息判断舰船是否属于常驻直购底船。
+
+        凡是明确归类为限时活动（time）或限量抢购（quantity）的舰船，即便在大型活动期间
+        开放常规版购买也不应标为常驻直购，从而确保界面准确高亮为「限时销售 · 在售」。
+
+        @param ship: 舰船 ORM 实体
+        @param in_regular_store: 当前是否在单船商店以非常驻限量且非 Warbond 形态在售
+        @return: 属于常驻直购底船返回 True，否则返回 False
+        """
+        if self._is_limited_pledge_availability(ship):
+            return False
+        return bool(in_regular_store or self._i18n_service.is_default_always_available(ship.key))
+
+    @staticmethod
+    def _evaluate_contraction_guard(
+        *,
+        known_listed: int,
+        seen_ids: set[Any],
+        pending_state: tuple[int, set[Any]] | None,
+    ) -> tuple[bool, bool, tuple[int, set[Any]] | None, set[Any] | None]:
+        """
+        评估商品数量大幅跌破阈值时应放行、待确认或保护跳过。
+
+        若返回数量高于阈值（>= 50%），直接放行并清空待确认状态；
+        若跌破阈值但属于明显残缺响应（< 15 条），直接保护跳过且不进入待确认；
+        若跌破阈值但数量处于合理常态区间（>= 15 条），则要求连续两次独立抓取结果基本一致
+        方才放行，从而兼顾单次异常保护与大型活动（IAE/ILW）结束后正常收敛。
+
+        @param known_listed: 库中当前在售基准数量
+        @param seen_ids: 本次抓取到的在售 SKU 标识集合
+        @param pending_state: 上一次保存的待确认回落状态 (count, id_set) 或 None
+        @return: (allow_diff, contraction_confirmed, next_pending_state, prev_confirmed_ids) 四元组
+        """
+        seen_count = len(seen_ids)
+        if known_listed <= 0 or seen_count >= known_listed * MIN_LISTED_SHARE:
+            return True, False, None, None
+
+        if seen_count < CONTRACTION_MIN_VALID_SKUS:
+            return False, False, pending_state, None
+
+        if pending_state is not None:
+            prev_count, prev_ids = pending_state
+            tolerance = max(3, int(prev_count * CONTRACTION_TOLERANCE_SHARE))
+            if abs(seen_count - prev_count) <= tolerance:
+                return True, True, None, prev_ids
+
+        return False, False, (seen_count, set(seen_ids)), None
 
     def _cargo_cache_path(self) -> Path | None:
         """
@@ -330,13 +424,35 @@ class CcuService:
             1 for row in existing_rows if row.listed and row.category == "ship"
         )
         ship_items = [item for item in standalone_items if item.category == "ship"]
-        if known_ship_listed > 0 and len(ship_items) < known_ship_listed * MIN_LISTED_SHARE:
+        seen_ship_ids = {item.sku_id for item in ship_items}
+        allow_diff, contraction_confirmed, next_pending, prev_ship_ids = (
+            self._evaluate_contraction_guard(
+                known_listed=known_ship_listed,
+                seen_ids=seen_ship_ids,
+                pending_state=self._pending_store_drop,
+            )
+        )
+        self._pending_store_drop = next_pending
+        if not allow_diff:
             logger.warning(
-                "Standalone store returned %d ship SKUs (expected ~%d); skipping diff",
+                "Standalone store returned %d ship SKUs (expected ~%d); %s",
                 len(ship_items),
                 known_ship_listed,
+                "awaiting second confirmation pass"
+                if next_pending is not None
+                else "skipping abnormal read",
             )
-            return {"seen": len(standalone_items), "skipped": 1}
+            return {
+                "seen": len(standalone_items),
+                "skipped": 1,
+                "pending_contraction": int(next_pending is not None),
+            }
+        if contraction_confirmed:
+            logger.info(
+                "Confirmed standalone store contraction (%d -> %d ship SKUs); applying diff",
+                known_ship_listed,
+                len(ship_items),
+            )
 
         is_baseline = len(existing_rows) == 0
         seen_by_id = {item.sku_id: item for item in standalone_items}
@@ -558,7 +674,17 @@ class CcuService:
         for row in existing_rows:
             if row.sku_id in seen_by_id or not row.listed:
                 continue
-            row.misses += 1
+            miss_step = (
+                MISSES_BEFORE_DELISTED
+                if (
+                    contraction_confirmed
+                    and row.category == "ship"
+                    and prev_ship_ids is not None
+                    and row.sku_id not in prev_ship_ids
+                )
+                else 1
+            )
+            row.misses += miss_step
             if row.misses >= MISSES_BEFORE_DELISTED:
                 row.listed = False
                 if row.category == "ship" and not is_baseline:
@@ -582,10 +708,9 @@ class CcuService:
         # 同步所有船只的 in_store 与 always_available 标志
         for ship in all_ships:
             ship.in_store = (ship.id in in_store_ship_ids) or (ship.key in in_store_keys)
-            ship.always_available = (
-                ship.id in always_ship_ids
-                or ship.key in always_keys
-                or self._i18n_service.is_default_always_available(ship.key)
+            ship.always_available = self._resolve_always_available(
+                ship,
+                in_regular_store=(ship.id in always_ship_ids) or (ship.key in always_keys),
             )
 
         return {"seen": len(standalone_items), "skipped": 0}
@@ -889,8 +1014,6 @@ class CcuService:
                         ship.search_index = build_search_index(
                             ship.name_en, ship.name_zh, ship.manufacturer, maker_zh
                         )
-                        ship.always_available = is_always
-                        ship.in_store = in_store
                         if store_url:
                             ship.store_url = store_url
                         if image_url:
@@ -960,22 +1083,45 @@ class CcuService:
             async with session.begin():
                 existing_skus = {sku.sku_id: sku for sku in await self._ccu_repo.list_all(session)}
                 known_listed_count = sum(1 for s in existing_skus.values() if s.listed)
-
-                if (
-                    known_listed_count > 0
-                    and len(seen_sku_map) < known_listed_count * MIN_LISTED_SHARE
-                ):
+                allow_diff, contraction_confirmed, next_pending, prev_ccu_ids = (
+                    self._evaluate_contraction_guard(
+                        known_listed=known_listed_count,
+                        seen_ids=set(seen_sku_map.keys()),
+                        pending_state=self._pending_ccu_drop,
+                    )
+                )
+                self._pending_ccu_drop = next_pending
+                if not allow_diff:
+                    expected_min = int(known_listed_count * MIN_LISTED_SHARE)
+                    reason = (
+                        f"Detected major CCU contraction "
+                        f"({len(seen_sku_map)} vs {known_listed_count}); "
+                        "awaiting second confirmation pass"
+                        if next_pending is not None
+                        else f"Upgrade store returned abnormally low {len(seen_sku_map)} SKUs "
+                        f"(expected >= {expected_min}); skipped to protect snapshot"
+                    )
                     logger.warning(
-                        "Upgrade store returned %d SKUs (expected around %d); skipping bad read",
+                        "Upgrade store returned %d SKUs (expected around %d); %s",
                         len(seen_sku_map),
                         known_listed_count,
+                        "awaiting second confirmation pass"
+                        if next_pending is not None
+                        else "skipping bad read",
                     )
                     return {
                         "status": "skipped",
                         "seen_skus": len(seen_sku_map),
-                        "expected_min": int(known_listed_count * MIN_LISTED_SHARE),
+                        "expected_min": expected_min,
                         "published_events": 0,
+                        "reason": reason,
                     }
+                if contraction_confirmed:
+                    logger.info(
+                        "Confirmed upgrade store contraction (%d -> %d SKUs); applying diff",
+                        known_listed_count,
+                        len(seen_sku_map),
+                    )
 
                 is_baseline = len(existing_skus) == 0
 
@@ -1020,7 +1166,12 @@ class CcuService:
                             ship.name_zh = zh_name
                             ship.auto_translated = auto_flag
                         ship.search_index = build_search_index(
-                            ship.name_en, ship.name_zh, ship.manufacturer
+                            ship.name_en,
+                            ship.name_zh,
+                            ship.manufacturer,
+                            self._i18n_service.resolve_manufacturer_zh(
+                                ship.manufacturer, ship.manufacturer_code
+                            ),
                         )
                         if not ship.image_url and u_ship.image_url:
                             ship.image_url = u_ship.image_url
@@ -1034,7 +1185,9 @@ class CcuService:
                         name_en=s.name_en,
                         name_zh=s.name_zh,
                         value_cents=s.value_cents,
-                        always_available=s.always_available,
+                        always_available=s.always_available
+                        and not self._is_limited_pledge_availability(s),
+                        in_store=s.in_store,
                     )
                     for s in all_ships
                     if s.value_cents > 0
@@ -1214,7 +1367,16 @@ class CcuService:
                 for sku_id, old_sku in existing_skus.items():
                     if sku_id in seen_sku_map or not old_sku.listed:
                         continue
-                    old_sku.misses += 1
+                    miss_step = (
+                        MISSES_BEFORE_DELISTED
+                        if (
+                            contraction_confirmed
+                            and prev_ccu_ids is not None
+                            and sku_id not in prev_ccu_ids
+                        )
+                        else 1
+                    )
+                    old_sku.misses += miss_step
                     if old_sku.misses >= MISSES_BEFORE_DELISTED:
                         old_sku.listed = False
                         delisted_count += 1
@@ -1407,7 +1569,9 @@ class CcuService:
                 name_en=s.name_en,
                 name_zh=s.name_zh,
                 value_cents=s.value_cents,
-                always_available=s.always_available,
+                always_available=s.always_available
+                and not self._is_limited_pledge_availability(s),
+                in_store=s.in_store,
             )
             for s in all_ships
             if s.value_cents > 0
@@ -1471,11 +1635,15 @@ class CcuService:
                 "name_zh": s.name_zh,
                 "auto_translated": s.auto_translated,
                 "manufacturer": s.manufacturer,
+                "manufacturer_zh": self._i18n_service.resolve_manufacturer_zh(
+                    s.manufacturer, s.manufacturer_code
+                ),
                 "focus": s.focus,
                 "size": s.size,
                 "production_status": s.production_status,
                 "value": round(s.value_cents / 100, 2),
-                "always_available": s.always_available,
+                "always_available": s.always_available
+                and not self._is_limited_pledge_availability(s),
                 "in_store": s.in_store,
                 "store_url": s.store_url,
                 "image_url": s.image_url,
@@ -1677,6 +1845,8 @@ class CcuService:
                         avail_val = availability_map.get(ship.name_en, "")
                         if avail_val:
                             ship.pledge_availability = avail_val
+                            if self._is_limited_pledge_availability(ship):
+                                ship.always_available = False
 
                     if wiki_bundle.gold_rows:
                         g_st, g_patch, g_fam = resolve_gold_for_ship(
@@ -2003,7 +2173,9 @@ class CcuService:
                 name_en=s.name_en,
                 name_zh=s.name_zh,
                 value_cents=s.value_cents,
-                always_available=s.always_available,
+                always_available=s.always_available
+                and not self._is_limited_pledge_availability(s),
+                in_store=s.in_store or any(sku.listed for sku in store_by_ship.get(s.id, [])),
             )
             for s in all_ships
             if s.value_cents > 0
@@ -2073,7 +2245,7 @@ class CcuService:
                     "is_warbond": u.is_warbond,
                     "expires_at": ensure_utc(u.expires_at),
                     "nearest_from_ships": (
-                        find_nearest_from_ships(u.price_cents, ship_donor_pool, limit=12)
+                        find_nearest_from_ships(u.price_cents, ship_donor_pool, limit=25)
                         if u.price_cents > 0
                         else []
                     ),
@@ -2120,6 +2292,9 @@ class CcuService:
                     "name_zh": ship.name_zh,
                     "maker": ship.manufacturer,
                     "maker_code": ship.manufacturer_code,
+                    "maker_zh": self._i18n_service.resolve_manufacturer_zh(
+                        ship.manufacturer, ship.manufacturer_code
+                    ),
                     "role": ship.focus,
                     "type": ship.ship_type,
                     "size": ship.size.title() if ship.size else "",
@@ -2139,7 +2314,8 @@ class CcuService:
                     "gold": gold_meta,
                     "img": ship.image_url,
                     "rsi": ship.store_url,
-                    "always_available": ship.always_available,
+                    "always_available": ship.always_available
+                    and not self._is_limited_pledge_availability(ship),
                     "in_store": ship.in_store or any(e["in_store"] for e in editions),
                     "editions": editions,
                     "modules": modules_list,

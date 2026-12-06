@@ -32,15 +32,18 @@ export const MANUFACTURER_ZH_MAP: Record<string, string> = {
   "greycat industrial": "灰猫工业",
   krig: "克鲁格星际",
   "kruger intergalactic": "克鲁格星际",
-  misc: "武藏工业",
+  misc: "武藏工业与星航株式会社",
+  "musashi industrial & starflight concern": "武藏工业与星航株式会社",
   mrai: "未来",
   mirai: "未来",
-  orig: "起源跃动工厂",
-  "origin jumpworks": "起源跃动工厂",
+  orig: "起源跃动",
+  origin: "起源跃动",
+  "origin jumpworks": "起源跃动",
   rsi: "罗伯茨太空工业",
   "roberts space industries": "罗伯茨太空工业",
   tmbl: "盾博尔地面系统",
   tumbril: "盾博尔地面系统",
+  "tumbril land systems": "盾博尔地面系统",
   vncl: "剜度",
   vanduul: "剜度",
 };
@@ -132,25 +135,30 @@ export const SHIP_ROLE_ZH: Record<string, string> = {
   transporter: "运输",
 };
 
-export function getManufacturerZh(maker: string, makerCode = ""): string {
-  const byName = MANUFACTURER_ZH_MAP[maker.trim().toLowerCase()];
-  if (byName) {
-    return byName;
+export function getManufacturerZh(maker: string, makerCode = "", makerZh = ""): string {
+  const direct = makerZh.trim();
+  if (direct) {
+    return direct;
   }
   const byCode = MANUFACTURER_ZH_MAP[makerCode.trim().toLowerCase()];
-  return byCode || "";
+  if (byCode) {
+    return byCode;
+  }
+  const byName = MANUFACTURER_ZH_MAP[maker.trim().toLowerCase()];
+  return byName || "";
 }
 
 export function formatManufacturer(
   maker: string,
   makerCode = "",
-  mode: LanguageMode = "bilingual"
+  mode: LanguageMode = "bilingual",
+  makerZh = ""
 ): string {
   const cleanEn = maker.trim();
   if (!cleanEn) {
     return "";
   }
-  const zh = getManufacturerZh(cleanEn, makerCode);
+  const zh = getManufacturerZh(cleanEn, makerCode, makerZh);
   if (!zh || mode === "en") {
     return cleanEn;
   }
@@ -199,15 +207,15 @@ export interface StoreFilterMeta {
 }
 
 export const STORE_FILTER_META: StoreFilterMeta[] = [
-  { key: "warbond", label: "单船 Warbond", group: "editions" },
+  { key: "warbond", label: "整船 Warbond", group: "editions" },
   { key: "anniversary", label: "10 Year", group: "editions" },
   { key: "lti", label: "终身保险 (LTI)", group: "editions" },
-  { key: "sale", label: "单船标价折扣", group: "editions" },
+  { key: "sale", label: "整船标价折扣", group: "editions" },
   { key: "limited", label: "限量库存", group: "editions" },
   { key: "always", label: "常驻在售", group: "sold" },
-  { key: "saleonly", label: "限时开售 / 限量", group: "sold" },
-  { key: "deals", label: "仅 WBCCU", group: "upgrades" },
-  { key: "ccu", label: "可升级 (CCU 在售)", group: "upgrades" },
+  { key: "saleonly", label: "限时销售 / 限量", group: "sold" },
+  { key: "deals", label: "WBCCU", group: "upgrades" },
+  { key: "ccu", label: "普通 CCU", group: "upgrades" },
   { key: "buyable", label: "游戏内可买", group: "game" },
   { key: "rentable", label: "游戏内可租", group: "game" },
   { key: "gold", label: "金牌标准", group: "ship" },
